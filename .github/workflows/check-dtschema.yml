@@ -8,6 +8,7 @@ on:
       - qcom-sdm660-7.*.y
       - sdm660-7.*.y
       - sdm660-7.4.0
+      - glassine/sdm660-*
     tags:
       - v*-sdm660
 jobs:
