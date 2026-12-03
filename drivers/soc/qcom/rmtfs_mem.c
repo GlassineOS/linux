@@ -11,6 +11,7 @@
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/dma-mapping.h>
+#include <linux/rwsem.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/io.h>
@@ -25,9 +26,18 @@ struct qcom_rmtfs_mem {
 	struct device dev;
 	struct cdev cdev;
 
+	/*
+	 * The mapping lives as long as this structure, which an open file
+	 * keeps: a file opened before the platform device was unbound must
+	 * not reach an unmapped region. Once removed, read, write and mmap
+	 * refuse (read and write under the lock, so none is still copying
+	 * when remove hands the region back).
+	 */
 	void *base;
 	phys_addr_t addr;
 	phys_addr_t size;
+	struct rw_semaphore lock;
+	bool removed;
 
 	unsigned int client_id;
 
@@ -86,6 +96,10 @@ static ssize_t qcom_rmtfs_mem_read(struct file *filp,
 {
 	struct qcom_rmtfs_mem *rmtfs_mem = filp->private_data;
 
+	guard(rwsem_read)(&rmtfs_mem->lock);
+	if (rmtfs_mem->removed)
+		return -ENODEV;
+
 	if (*f_pos >= rmtfs_mem->size)
 		return 0;
 
@@ -104,6 +118,10 @@ static ssize_t qcom_rmtfs_mem_write(struct file *filp,
 			       loff_t *f_pos)
 {
 	struct qcom_rmtfs_mem *rmtfs_mem = filp->private_data;
+
+	guard(rwsem_read)(&rmtfs_mem->lock);
+	if (rmtfs_mem->removed)
+		return -ENODEV;
 
 	if (*f_pos >= rmtfs_mem->size)
 		return 0;
@@ -134,6 +152,14 @@ static const struct class rmtfs_class = {
 static int qcom_rmtfs_mem_mmap(struct file *filep, struct vm_area_struct *vma)
 {
 	struct qcom_rmtfs_mem *rmtfs_mem = filep->private_data;
+
+	/*
+	 * Called under mmap_lock, which read and write may take inside the
+	 * lock when copying faults: no lock here. A mapping made before the
+	 * unbind keeps the physical pages, as it always did.
+	 */
+	if (READ_ONCE(rmtfs_mem->removed))
+		return -ENODEV;
 
 	if (vma->vm_end - vma->vm_start > rmtfs_mem->size) {
 		dev_dbg(&rmtfs_mem->dev,
@@ -167,6 +193,8 @@ static void qcom_rmtfs_mem_release_device(struct device *dev)
 							struct qcom_rmtfs_mem,
 							dev);
 
+	if (rmtfs_mem->base)
+		memunmap(rmtfs_mem->base);
 	kfree(rmtfs_mem);
 }
 
@@ -198,6 +226,7 @@ static int qcom_rmtfs_mem_probe(struct platform_device *pdev)
 	if (!rmtfs_mem)
 		return -ENOMEM;
 
+	init_rwsem(&rmtfs_mem->lock);
 	rmtfs_mem->addr = rmem->base;
 	rmtfs_mem->client_id = client_id;
 	rmtfs_mem->size = rmem->size;
@@ -216,11 +245,11 @@ static int qcom_rmtfs_mem_probe(struct platform_device *pdev)
 	rmtfs_mem->dev.groups = qcom_rmtfs_mem_groups;
 	rmtfs_mem->dev.release = qcom_rmtfs_mem_release_device;
 
-	rmtfs_mem->base = devm_memremap(&rmtfs_mem->dev, rmtfs_mem->addr,
-					rmtfs_mem->size, MEMREMAP_WC);
-	if (IS_ERR(rmtfs_mem->base)) {
+	rmtfs_mem->base = memremap(rmtfs_mem->addr, rmtfs_mem->size,
+				   MEMREMAP_WC);
+	if (!rmtfs_mem->base) {
 		dev_err(&pdev->dev, "failed to remap rmtfs_mem region\n");
-		ret = PTR_ERR(rmtfs_mem->base);
+		ret = -ENOMEM;
 		goto put_device;
 	}
 
@@ -298,6 +327,10 @@ static void qcom_rmtfs_mem_remove(struct platform_device *pdev)
 {
 	struct qcom_rmtfs_mem *rmtfs_mem = dev_get_drvdata(&pdev->dev);
 	struct qcom_scm_vmperm perm;
+
+	/* files still open from before the unbind see -ENODEV from here on */
+	scoped_guard(rwsem_write, &rmtfs_mem->lock)
+		WRITE_ONCE(rmtfs_mem->removed, true);
 
 	if (rmtfs_mem->perms) {
 		perm.vmid = QCOM_SCM_VMID_HLOS;
