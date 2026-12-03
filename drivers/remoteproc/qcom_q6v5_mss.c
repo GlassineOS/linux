@@ -1238,6 +1238,16 @@ static int q6v5_mba_load(struct q6v5 *qproc)
 	 */
 	ret = q6v5_xfer_mem_ownership(qproc, &qproc->mpss_perm, false, true,
 				      qproc->mpss_phys, qproc->mpss_size);
+	if (ret == -EINVAL && qproc->mpss_perm == BIT(QCOM_SCM_VMID_HLOS)) {
+		/*
+		 * The region stays with the Q6 when the modem stops. After a
+		 * kexec the owner recorded here is therefore wrong and the
+		 * secure world refuses the transfer: it is the Q6's already.
+		 */
+		dev_info(qproc->dev, "mpss memory not ours to assign, taking it as the Q6's\n");
+		qproc->mpss_perm = BIT(QCOM_SCM_VMID_MSS_MSA);
+		ret = 0;
+	}
 	if (ret) {
 		dev_err(qproc->dev, "assigning Q6 access to mpss memory failed: %d\n", ret);
 		goto disable_active_clks;
