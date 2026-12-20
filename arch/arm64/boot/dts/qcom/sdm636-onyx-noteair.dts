@@ -1026,6 +1026,19 @@
 	status = "okay";
 };
 
+/*
+ * The DMICs are powered from the PM660L codec's MIC BIAS1 (stock routing:
+ * DMIC4 <- "MIC BIAS External" <- "Digital Mic4"; micbias supply l7b). Without
+ * it the mic has no supply and records zeros.
+ */
+&pm660l_codec {
+	vdd-cdc-io-supply = <&vreg_s4a_2p04>;
+	vdd-cdc-tx-rx-cx-supply = <&vreg_s4a_2p04>;
+	vdd-micbias-supply = <&vreg_l7b_3p125>;
+
+	status = "okay";
+};
+
 &lpi_tlmm {
 	na1_dmic_default: na1-dmic-default-state {
 		clk-pins {
@@ -1053,6 +1066,8 @@
 	 * feeds DMIC4 — without a source endpoint DAPM never powers the capture
 	 * path (recording ran but every sample was 0, all widgets Off) */
 	audio-routing = "Digital TX_I2S_CLK", "Digital MCLK",
+			"INT_LDO_H", "Digital MCLK",
+			"Digital DMIC4", "MIC BIAS External1",
 			"Digital DMIC4", "Digital Digital Mic1";
 
 	mm1-dai-link {
@@ -1099,7 +1114,8 @@
 		};
 
 		codec {
-			sound-dai = <&lpass_codec 1>;
+			sound-dai = <&pm660l_codec 1>,
+				    <&lpass_codec 1>;
 		};
 	};
 };
