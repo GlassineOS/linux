@@ -1238,6 +1238,15 @@ static int cpr3_corner_init(struct cpr_thread *thread)
 	if (!cdata)
 		return -ENOMEM;
 
+	/*
+	 * The frequency plan can end below the fmax of the last fuse corners
+	 * it uses (the voltages of the corners in between are interpolated
+	 * towards that fmax): seed it, an OPP above it still wins below.
+	 */
+	for (i = 0; i < tdesc->num_fuse_corners; i++)
+		thread->fuse_corners[i].max_freq =
+			tdesc->fuse_corner_data[i].fmax_hz;
+
 	for (level = 1; level <= thread->num_corners; level++) {
 		opp = dev_pm_opp_find_level_exact(&thread->pd.dev, level);
 		if (IS_ERR(opp))
@@ -2336,6 +2345,8 @@ static const struct cpr_thread_desc sdm660_thread_silver = {
 			.quot_adjust = 0,
 			.quot_offset_scale = 5,
 			.quot_offset_adjust = 0,
+			/* fmax of TURBO_L1 in the stock frequency plan (corner 8) */
+			.fmax_hz = 1843200000ULL,
 		},
 	},
 };
@@ -2412,6 +2423,8 @@ static const struct cpr_thread_desc sdm660_thread_gold = {
 			.quot_adjust = 0,
 			.quot_offset_scale = 5,
 			.quot_offset_adjust = 0,
+			/* fmax of TURBO in the stock frequency plan (corner 6) */
+			.fmax_hz = 2150400000ULL,
 		},
 		{
 			.ref_uV = 1068000,

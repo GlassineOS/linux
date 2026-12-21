@@ -3,9 +3,9 @@
  * SDM636 (Onyx Boox Note Air 1) CPU DVFS: CPRh + OS-programmed OSM (cpufreq-hw)
  * + L2 SAW AVS, for the CPR3/OSM driver port on this branch.
  *
- * !! SPEED BIN 3 ONLY, CAPPED AT THE NOM FUSE CORNER !!
- *   Silver (cpu4-7, apc0, OSM domain 0): 300 / 633.6 / 902.4 / 1113.6 / 1401.6 MHz
- *   Gold   (cpu0-3, apc1, OSM domain 1): 300 / 1113.6 / 1401.6 MHz
+ * !! SPEED BIN 3 ONLY: the whole stock bin-3 frequency plan !!
+ *   Silver (cpu4-7, apc0, OSM domain 0): 300 / 633.6 / 902.4 / 1113.6 / 1401.6 / 1536 / 1612.8 MHz
+ *   Gold   (cpu0-3, apc1, OSM domain 1): 300 / 1113.6 / 1401.6 / 1747.2 / 1804.8 MHz
  * Frequencies, PLL overrides, PLL dividers and mem-acc (spare) levels are the
  * downstream qcom,{pwrcl,perfcl}-speedbin3-v0 rows (sdm660.dtsi, Onyx stock DT);
  * voltages are NOT in here: they are computed by the CPRh driver from the fuses
@@ -17,12 +17,20 @@
  * open-loop run has been validated (see the report).
  *
  * The board DTS lowers gold's capacity-dmips-mhz for the no-cpufreq boot (gold left
- * at 600 MHz); with cpufreq both clusters reach 1401.6 MHz, so the end of this
+ * at 600 MHz); with cpufreq both clusters scale, so the end of this
  * file restores sdm660.dtsi's gold 1024 / silver 640.
+ *
+ * Above the NOM rows (silver 1536/1612.8, gold 1747.2/1804.8) the voltages
+ * are the stock open-loop ones, which the stock kernel prints at boot
+ * (silver 1612.8 MHz 868 mV, gold 1804.8 MHz 864 mV): the driver interpolates
+ * between the fuse corners towards the stock fmax of the next fuse corner
+ * (silver TURBO_L1 1843.2 MHz, gold TURBO 2150.4 MHz; fmax_hz in cpr3.c).
+ * They stay below the 872 mV APM threshold, so the APM never switches.
  */
 
 #include <dt-bindings/clock/qcom,gcc-sdm660.h>
 #include <dt-bindings/clock/qcom,rpmcc.h>
+#include <dt-bindings/thermal/thermal.h>
 
 / {
 	cprh_opp_table: opp-table-cprh {
@@ -33,8 +41,10 @@
 		 * qcom,opp-fuse-level = <silver gold>, fuse corners are 1-based:
 		 *   silver: 1 LowSVS, 2 SVS, 3 SVS+, 4 NOM, 5 TURBO_L1
 		 *   gold:   1 SVS, 2 SVS+, 3 NOM, 4 TURBO, 5 TURBO_L2
-		 * Gold only uses levels 1-3: its entries in levels 4-5 are unused
-		 * (the CPR driver stops at the first level with no gold CPU OPP).
+		 * Silver uses levels 1-7, gold levels 1-5 (the CPR driver stops at
+		 * the first level with no gold CPU OPP: gold's entries in levels 6-7
+		 * are placeholders). Gold's top two OPPs sit on its NOM (1747.2) and
+		 * TURBO (1804.8, interpolated towards 2150.4) fuse corners.
 		 * All the per-level adjustments are zero: the stock adjustments are
 		 * per fuse corner and live in the driver.
 		 */
@@ -61,14 +71,28 @@
 
 		cprh_opp4: opp-4 {
 			opp-level = <4>;
-			qcom,opp-fuse-level = <3 2>;
+			qcom,opp-fuse-level = <3 3>;
 			qcom,opp-oloop-vadj = <0 0>;
 			qcom,opp-cloop-vadj = <0 0>;
 		};
 
 		cprh_opp5: opp-5 {
 			opp-level = <5>;
-			qcom,opp-fuse-level = <4 2>;
+			qcom,opp-fuse-level = <4 4>;
+			qcom,opp-oloop-vadj = <0 0>;
+			qcom,opp-cloop-vadj = <0 0>;
+		};
+
+		cprh_opp6: opp-6 {
+			opp-level = <6>;
+			qcom,opp-fuse-level = <5 4>;
+			qcom,opp-oloop-vadj = <0 0>;
+			qcom,opp-cloop-vadj = <0 0>;
+		};
+
+		cprh_opp7: opp-7 {
+			opp-level = <7>;
+			qcom,opp-fuse-level = <5 4>;
 			qcom,opp-oloop-vadj = <0 0>;
 			qcom,opp-cloop-vadj = <0 0>;
 		};
@@ -130,6 +154,27 @@
 			qcom,pll-override = <0x073a003a>;
 			qcom,spare-data = <2>;
 		};
+
+		/*
+		 * Above NOM: the stock qcom,pwrcl-speedbin3-v0 rows 6 and 7.
+		 * opp-microwatt: NOT measured: the 1401.6 MHz value scaled by
+		 * f * V^2 with the open-loop voltages (848 / 868 mV vs 808 mV).
+		 */
+		opp-1536000000 {
+			opp-hz = /bits/ 64 <1536000000>;
+			opp-microwatt = <211900>;
+			required-opps = <&cprh_opp6>;
+			qcom,pll-override = <0x08400040>;
+			qcom,spare-data = <2>;
+		};
+
+		opp-1612800000 {
+			opp-hz = /bits/ 64 <1612800000>;
+			opp-microwatt = <233100>;
+			required-opps = <&cprh_opp7>;
+			qcom,pll-override = <0x09430043>;
+			qcom,spare-data = <2>;
+		};
 	};
 
 	/* Gold: Performance cluster, apc1, OSM domain 1 */
@@ -164,6 +209,27 @@
 			opp-microwatt = <282266>;
 			required-opps = <&cprh_opp3>;
 			qcom,pll-override = <0x073a003a>;
+			qcom,spare-data = <2>;
+		};
+
+		/*
+		 * Above NOM: the stock qcom,perfcl-speedbin3-v0 rows 4 and 5.
+		 * opp-microwatt: NOT measured, the 1401.6 MHz value scaled by
+		 * f * V^2 with the open-loop voltages (848 / 864 mV vs 768 mV).
+		 */
+		opp-1747200000 {
+			opp-hz = /bits/ 64 <1747200000>;
+			opp-microwatt = <428900>;
+			required-opps = <&cprh_opp4>;
+			qcom,pll-override = <0x09480048>;
+			qcom,spare-data = <2>;
+		};
+
+		opp-1804800000 {
+			opp-hz = /bits/ 64 <1804800000>;
+			opp-microwatt = <460000>;
+			required-opps = <&cprh_opp5>;
+			qcom,pll-override = <0x094b004b>;
 			qcom,spare-data = <2>;
 		};
 	};
@@ -589,3 +655,79 @@
 &cpu5 { capacity-dmips-mhz = <640>; };
 &cpu6 { capacity-dmips-mhz = <640>; };
 &cpu7 { capacity-dmips-mhz = <640>; };
+
+/*
+ * CPU thermal throttling, like stock's msm-thermal (core-limit-temp 70 C,
+ * hysteresis 10 C): the passive trips of sdm630.dtsi (70 C) get cpufreq
+ * cooling maps, and the 110 C critical trips stay. Gold's zones (tsens 3-6,
+ * one per core) cool the gold policy, the silver cluster's single sensor
+ * (tsens 7) the silver one. With the top OPPs above NOM this is the only
+ * CPU thermal protection in the kernel (stock additionally hotplugs at 105 C).
+ */
+&cpu0_alert0 { hysteresis = <10000>; };
+&cpu1_alert0 { hysteresis = <10000>; };
+&cpu2_alert0 { hysteresis = <10000>; };
+&cpu3_alert0 { hysteresis = <10000>; };
+&pwr_cluster_alert0 { hysteresis = <10000>; };
+
+&{/thermal-zones} {
+	cpu0-thermal {
+		cooling-maps {
+			map0 {
+				trip = <&cpu0_alert0>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	cpu1-thermal {
+		cooling-maps {
+			map0 {
+				trip = <&cpu1_alert0>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	cpu2-thermal {
+		cooling-maps {
+			map0 {
+				trip = <&cpu2_alert0>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	cpu3-thermal {
+		cooling-maps {
+			map0 {
+				trip = <&cpu3_alert0>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	pwr-cluster-thermal {
+		cooling-maps {
+			map0 {
+				trip = <&pwr_cluster_alert0>;
+				cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+};
