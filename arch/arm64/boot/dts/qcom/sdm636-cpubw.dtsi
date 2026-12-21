@@ -10,8 +10,9 @@
  * (qcom,mincpubw + devfreq-cpufreq cpu-to-dev-map, MB/s -> kBps), an
  * active-only vote (the driver tags the path), so it never holds the RPM sleep
  * set. Stock numbering is swapped: its cpu0-3 = silver = our cpu4-7.
- *   silver: <= 633.6 MHz 762 MB/s, <= 1401.6 MHz 1571 MB/s
- *   gold:   <= 1113.6 MHz 762 MB/s, 1401.6 MHz 2086 MB/s
+ *   silver: <= 633.6 MHz 762 MB/s, <= 1401.6 MHz 1571 MB/s, <= 1862.4 MHz 2929 MB/s
+ *   gold:   <= 1113.6 MHz 762 MB/s, <= 1401.6 MHz 2086 MB/s, <= 1747.2 MHz 2929 MB/s,
+ *           <= 1804.8 MHz 5163 MB/s
  * Stock's memlat monitors (latency-bound load raises the vote further) are
  * not ported.
  *
@@ -35,10 +36,14 @@
 	opp-902400000 { opp-peak-kBps = <1571000>; opp-avg-kBps = <1571000>; };
 	opp-1113600000 { opp-peak-kBps = <1571000>; opp-avg-kBps = <1571000>; };
 	opp-1401600000 { opp-peak-kBps = <1571000>; opp-avg-kBps = <1571000>; };
+	opp-1536000000 { opp-peak-kBps = <2929000>; opp-avg-kBps = <2929000>; };
+	opp-1612800000 { opp-peak-kBps = <2929000>; opp-avg-kBps = <2929000>; };
 };
 
 &cpu0_opp_table {
 	opp-300000000 { opp-peak-kBps = <762000>; opp-avg-kBps = <762000>; };
 	opp-1113600000 { opp-peak-kBps = <762000>; opp-avg-kBps = <762000>; };
 	opp-1401600000 { opp-peak-kBps = <2086000>; opp-avg-kBps = <2086000>; };
+	opp-1747200000 { opp-peak-kBps = <2929000>; opp-avg-kBps = <2929000>; };
+	opp-1804800000 { opp-peak-kBps = <5163000>; opp-avg-kBps = <5163000>; };
 };
