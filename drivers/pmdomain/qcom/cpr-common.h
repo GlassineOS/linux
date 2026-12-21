@@ -35,6 +35,12 @@ struct fuse_corner_data {
 	/* fuse quot_offset */
 	int quot_offset_scale;
 	int quot_offset_adjust;
+	/*
+	 * Highest frequency of the fuse corner in the SoC's frequency plan,
+	 * if no OPP carries it (a table capped below it). Interpolation of
+	 * the corners below it is anchored here. Zero: use the highest OPP.
+	 */
+	u64 fmax_hz;
 };
 
 struct fuse_corner {
