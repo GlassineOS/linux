@@ -30,6 +30,7 @@
 
 #include <dt-bindings/clock/qcom,gcc-sdm660.h>
 #include <dt-bindings/clock/qcom,rpmcc.h>
+#include <dt-bindings/thermal/thermal.h>
 
 / {
 	cprh_opp_table: opp-table-cprh {
@@ -654,3 +655,79 @@
 &cpu5 { capacity-dmips-mhz = <640>; };
 &cpu6 { capacity-dmips-mhz = <640>; };
 &cpu7 { capacity-dmips-mhz = <640>; };
+
+/*
+ * CPU thermal throttling, like stock's msm-thermal (core-limit-temp 70 C,
+ * hysteresis 10 C): the passive trips of sdm630.dtsi (70 C) get cpufreq
+ * cooling maps, and the 110 C critical trips stay. Gold's zones (tsens 3-6,
+ * one per core) cool the gold policy, the silver cluster's single sensor
+ * (tsens 7) the silver one. With the top OPPs above NOM this is the only
+ * CPU thermal protection in the kernel (stock additionally hotplugs at 105 C).
+ */
+&cpu0_alert0 { hysteresis = <10000>; };
+&cpu1_alert0 { hysteresis = <10000>; };
+&cpu2_alert0 { hysteresis = <10000>; };
+&cpu3_alert0 { hysteresis = <10000>; };
+&pwr_cluster_alert0 { hysteresis = <10000>; };
+
+&{/thermal-zones} {
+	cpu0-thermal {
+		cooling-maps {
+			map0 {
+				trip = <&cpu0_alert0>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	cpu1-thermal {
+		cooling-maps {
+			map0 {
+				trip = <&cpu1_alert0>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	cpu2-thermal {
+		cooling-maps {
+			map0 {
+				trip = <&cpu2_alert0>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	cpu3-thermal {
+		cooling-maps {
+			map0 {
+				trip = <&cpu3_alert0>;
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+
+	pwr-cluster-thermal {
+		cooling-maps {
+			map0 {
+				trip = <&pwr_cluster_alert0>;
+				cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+						 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+			};
+		};
+	};
+};
