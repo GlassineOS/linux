@@ -8,6 +8,7 @@
 #include <linux/fs.h>
 #include <linux/of_graph.h>
 #include <linux/platform_device.h>
+#include <linux/vmalloc.h>
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
@@ -31,6 +32,7 @@
 #include <drm/drm_probe_helper.h>
 #include "mxc_epdc.h"
 #include "epdc_hw.h"
+#include "epdc_ioctl.h"
 #include "epdc_update.h"
 #include "epdc_waveform.h"
 
@@ -202,11 +204,17 @@ static void mxc_epdc_pipe_enable(struct drm_simple_display_pipe *pipe,
 				   priv->working_buffer_size,
 				   &priv->working_buffer_phys,
 				   GFP_DMA | GFP_KERNEL);
+	priv->staging = vzalloc(m->hdisplay * m->vdisplay);
 
-	if (priv->working_buffer_virt && priv->epdc_mem_virt) {
+	if (priv->working_buffer_virt && priv->epdc_mem_virt && priv->staging) {
 		struct drm_rect clip;
 		struct drm_gem_dma_object *gem;
-		mxc_epdc_init_sequence(priv, m);
+		int ret = mxc_epdc_init_sequence(priv, m);
+
+		mutex_lock(&priv->queue_mutex);
+		priv->failed = ret;
+		priv->hw_ready = true;
+		mutex_unlock(&priv->queue_mutex);
 		clip.x1 = 0;
 		clip.y1 = 0;
 		clip.x2 = m->hdisplay;
@@ -224,7 +232,18 @@ static void mxc_epdc_pipe_disable(struct drm_simple_display_pipe *pipe)
 	struct mxc_epdc *priv = drm_pipe_to_mxc_epdc(pipe);
 
 	dev_dbg(priv->drm.dev, "pipe disable\n");
+	mutex_lock(&priv->queue_mutex);
+	priv->hw_ready = false;
+	mutex_unlock(&priv->queue_mutex);
 	mxc_epdc_flush_updates(priv);
+	cancel_delayed_work_sync(&priv->stall_work);
+	cancel_work_sync(&priv->epdc_submit_work);
+	/* high voltage off before the buffers go away; 3.3 V follows later */
+	mxc_epdc_rails_off(priv);
+	cancel_work_sync(&priv->epdc_intr_work);
+
+	vfree(priv->staging);
+	priv->staging = NULL;
 
 	if (priv->epdc_mem_virt) {
 		dma_free_wc(priv->drm.dev, priv->epdc_mem_width * priv->epdc_mem_height,
@@ -286,6 +305,8 @@ static const uint32_t mxc_epdc_formats[] = {
 static struct drm_driver mxc_epdc_driver = {
 	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
 	.fops = &fops,
+	.ioctls = mxc_epdc_ioctls,
+	.num_ioctls = MXC_EPDC_NUM_IOCTLS,
 	.dumb_create	    = drm_gem_dma_dumb_create,
 	.gem_prime_import_sg_table = drm_gem_dma_prime_import_sg_table,
 	DRM_FBDEV_TTM_DRIVER_OPS,
@@ -300,12 +321,23 @@ static struct drm_driver mxc_epdc_driver = {
 static int mxc_epdc_pm_suspend(struct device *dev)
 {
 	struct mxc_epdc *priv = dev_get_drvdata(dev);
+
+	mutex_lock(&priv->queue_mutex);
+	priv->suspended = true;
+	mutex_unlock(&priv->queue_mutex);
 	mxc_epdc_flush_updates(priv);
+	/* the PMIC's bus may be suspended next, so wait for the discharge here */
+	mxc_epdc_power_off(priv);
 	return 0;
 }
 
 static int mxc_epdc_pm_resume(struct device *dev)
 {
+	struct mxc_epdc *priv = dev_get_drvdata(dev);
+
+	mutex_lock(&priv->queue_mutex);
+	priv->suspended = false;
+	mutex_unlock(&priv->queue_mutex);
 	return 0;
 }
 
@@ -326,6 +358,7 @@ static int mxc_epdc_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, priv);
 
+	priv->pwrdown_delay = EPDC_POWERDOWN_DELAY_MS;
 	ret = mxc_epdc_init_hw(priv);
 	if (ret)
 		return ret;
@@ -368,8 +401,13 @@ static void mxc_epdc_remove(struct platform_device *pdev)
 {
 	struct mxc_epdc *priv = platform_get_drvdata(pdev);
 
-	drm_dev_unregister(&priv->drm);
+	/* ioctls of files which stay open fail from now on */
+	drm_dev_unplug(&priv->drm);
 	drm_kms_helper_poll_fini(&priv->drm);
+	/* runs pipe disable */
+	drm_atomic_helper_shutdown(&priv->drm);
+	mxc_epdc_fini_update(priv);
+	mxc_epdc_power_off(priv);
 	drm_mode_config_cleanup(&priv->drm);
 }
 

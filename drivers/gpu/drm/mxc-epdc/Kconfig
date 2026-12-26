@@ -4,7 +4,7 @@ config DRM_MXC_EPDC
 	depends on DRM && OF
 	depends on (COMPILE_TEST || ARCH_MXC)
 	select DRM_KMS_HELPER
-	select DRM_KMS_CMA_HELPER
+	select DRM_GEM_DMA_HELPER
 	select DRM_TTM_HELPER
 	select DRM_CLIENT_SELECTION
 	select DMA_CMA if HAVE_DMA_CONTIGUOUS
@@ -14,3 +14,17 @@ config DRM_MXC_EPDC
 	  Choose this option if you have an i.MX system with an EPDC.
 
 	  If M is selected this module will be called mxc_epdc_drm.
+
+config DRM_MXC_EPDC_KUNIT_TEST
+	bool "KUnit tests for the i.MX EPD Controller driver" if !KUNIT_ALL_TESTS
+	depends on DRM_MXC_EPDC && KUNIT=y && REGULATOR
+	select DRM_KUNIT_TEST_HELPERS
+	default KUNIT_ALL_TESTS
+	help
+	  Runs the update queue, the completion events and the power states
+	  of the i.MX EPDC driver against memory instead of the controller's
+	  registers and against fake regulators. A small model of the
+	  controller checks what a panel would show in the end.
+
+	  They say nothing about the hardware. Say N unless you work on the
+	  driver.

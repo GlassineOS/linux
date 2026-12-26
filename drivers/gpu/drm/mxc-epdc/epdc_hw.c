@@ -12,6 +12,8 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/iopoll.h>
+#include <linux/ktime.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -24,8 +26,73 @@
 #include "epdc_update.h"
 #include "epdc_waveform.h"
 
-void mxc_epdc_powerup(struct mxc_epdc *priv)
+/*
+ * Power states, all under power_mutex:
+ *
+ *   on           powered,  v3p3_on   high voltage rails, VCOM, clocks
+ *   discharging  !powered, v3p3_on   only the panel's 3.3 V
+ *   off          !powered, !v3p3_on
+ *
+ * The 3.3 V supply goes off EPDC_DISCHARGE_MS after the rails at the earliest,
+ * and the rails can come up again from "discharging" with 3.3 V left on.
+ */
+
+/* time the rails take to discharge; the vendor kernel waits 400 jiffies */
+#define EPDC_DISCHARGE_MS		4000
+/* time the PMIC may report power good after the rails were switched off */
+#define EPDC_PGOOD_OFF_TIMEOUT_US	500000
+
+static s64 epdc_discharge_remaining_ms(struct mxc_epdc *priv)
 {
+	return EPDC_DISCHARGE_MS -
+	       ktime_ms_delta(ktime_get(), priv->hv_off_time);
+}
+
+/* the rails have just gone down, or a power up failed half way */
+static void epdc_v3p3_off_later(struct mxc_epdc *priv)
+{
+	priv->hv_off_time = ktime_get();
+	mod_delayed_work(system_wq, &priv->v3p3_off_work,
+			 msecs_to_jiffies(EPDC_DISCHARGE_MS));
+}
+
+static void epdc_v3p3_off_work_func(struct work_struct *work)
+{
+	struct mxc_epdc *priv = container_of(work, struct mxc_epdc,
+					     v3p3_off_work.work);
+	s64 remaining;
+
+	mutex_lock(&priv->power_mutex);
+	if (!priv->powered && priv->v3p3_on) {
+		/*
+		 * This run may be older than the last power cycle, if it was
+		 * already waiting for the mutex when that began.
+		 */
+		remaining = epdc_discharge_remaining_ms(priv);
+		if (remaining > 0) {
+			mod_delayed_work(system_wq, &priv->v3p3_off_work,
+					 msecs_to_jiffies(remaining) + 1);
+		} else {
+			regulator_disable(priv->v3p3_regulator);
+			priv->v3p3_on = false;
+		}
+	}
+	mutex_unlock(&priv->power_mutex);
+}
+
+void mxc_epdc_init_power(struct mxc_epdc *priv)
+{
+	mutex_init(&priv->power_mutex);
+	INIT_DELAYED_WORK(&priv->v3p3_off_work, epdc_v3p3_off_work_func);
+}
+
+/*
+ * Bring the panel's supplies up, or keep them up. On failure the high voltage
+ * is off again when this returns.
+ */
+int mxc_epdc_powerup(struct mxc_epdc *priv)
+{
+	int still_on;
 	int ret = 0;
 
 	mutex_lock(&priv->power_mutex);
@@ -34,29 +101,48 @@ void mxc_epdc_powerup(struct mxc_epdc *priv)
 	 * If power down request is pending, clear
 	 * powering_down to cancel the request.
 	 */
-	if (priv->powering_down)
-		priv->powering_down = false;
+	priv->powering_down = false;
 
-	if (priv->powered) {
-		mutex_unlock(&priv->power_mutex);
-		return;
-	}
+	if (priv->powered)
+		goto out;
 
 	dev_dbg(priv->drm.dev, "EPDC Powerup\n");
 
-	priv->updates_active = true;
+	/* not _sync: the work takes power_mutex, and checks "powered" */
+	cancel_delayed_work(&priv->v3p3_off_work);
 
-	/* Enable the v3p3 regulator */
-	ret = regulator_enable(priv->v3p3_regulator);
-	if (IS_ERR((void *)ret)) {
-		dev_err(priv->drm.dev,
-			"Unable to enable V3P3 regulator. err = 0x%x\n",
-			ret);
-		mutex_unlock(&priv->power_mutex);
-		return;
+	if (!priv->v3p3_on) {
+		ret = regulator_enable(priv->v3p3_regulator);
+		if (ret) {
+			dev_err(priv->drm.dev,
+				"Unable to enable V3P3 regulator: %d\n", ret);
+			goto out;
+		}
+		priv->v3p3_on = true;
+		usleep_range(1000, 2000);
 	}
 
-	usleep_range(1000, 2000);
+	/*
+	 * The regulator core does not switch a regulator on which still reports
+	 * that it is on, and the PMIC reports power good for a moment after the
+	 * rails were switched off. Wait for that to end, or the rails would
+	 * silently stay off. Not before the first power down of our own: rails
+	 * which a boot loader left on are taken over, to be switched off later.
+	 */
+	if (priv->hv_off_time) {
+		ret = read_poll_timeout(regulator_is_enabled, still_on,
+					still_on <= 0, 5000,
+					EPDC_PGOOD_OFF_TIMEOUT_US, false,
+					priv->display_regulator);
+		if (ret) {
+			dev_err(priv->drm.dev,
+				"DISPLAY regulator does not go off\n");
+			/* a cycle of the core's count repeats the off command */
+			if (!regulator_enable(priv->display_regulator))
+				regulator_disable(priv->display_regulator);
+			goto err_v3p3;
+		}
+	}
 
 	pm_runtime_get_sync(priv->drm.dev);
 
@@ -68,39 +154,43 @@ void mxc_epdc_powerup(struct mxc_epdc *priv)
 
 	/* Enable power to the EPD panel */
 	ret = regulator_enable(priv->display_regulator);
-	if (IS_ERR((void *)ret)) {
+	if (ret) {
 		dev_err(priv->drm.dev,
-			"Unable to enable DISPLAY regulator. err = 0x%x\n",
-			ret);
-		mutex_unlock(&priv->power_mutex);
-		return;
+			"Unable to enable DISPLAY regulator: %d\n", ret);
+		goto err_clocks;
 	}
 	ret = regulator_enable(priv->vcom_regulator);
-	if (IS_ERR((void *)ret)) {
+	if (ret) {
 		dev_err(priv->drm.dev,
-			"Unable to enable VCOM regulator. err = 0x%x\n",
-			ret);
-		mutex_unlock(&priv->power_mutex);
-		return;
+			"Unable to enable VCOM regulator: %d\n", ret);
+		regulator_disable(priv->display_regulator);
+		goto err_clocks;
 	}
 
 	priv->powered = true;
+	goto out;
 
+err_clocks:
+	epdc_write(priv, EPDC_CTRL_SET, EPDC_CTRL_CLKGATE);
+	clk_disable_unprepare(priv->epdc_clk_pix);
+	clk_disable_unprepare(priv->epdc_clk_axi);
+	pm_runtime_put_sync_suspend(priv->drm.dev);
+err_v3p3:
+	epdc_v3p3_off_later(priv);
+out:
 	mutex_unlock(&priv->power_mutex);
+	return ret;
 }
 
-void mxc_epdc_powerdown(struct mxc_epdc *priv)
+static void __mxc_epdc_powerdown(struct mxc_epdc *priv)
 {
-	mutex_lock(&priv->power_mutex);
+	lockdep_assert_held(&priv->power_mutex);
 
 	/* If powering_down has been cleared, a powerup
 	 * request is pre-empting this powerdown request.
 	 */
-	if (!priv->powering_down
-		|| (!priv->powered)) {
-		mutex_unlock(&priv->power_mutex);
+	if (!priv->powering_down || !priv->powered)
 		return;
-	}
 
 	dev_dbg(priv->drm.dev, "EPDC Powerdown\n");
 
@@ -115,23 +205,50 @@ void mxc_epdc_powerdown(struct mxc_epdc *priv)
 
 	pm_runtime_put_sync_suspend(priv->drm.dev);
 
-	/*
-	 * let the high voltage rails discharge before the panel's
-	 * 3.3 V goes off. The vendor kernel waits 400 jiffies (4 s).
-	 */
-	msleep(4000);
-
-	/* turn off the V3p3 */
-	regulator_disable(priv->v3p3_regulator);
-
 	priv->powered = false;
 	priv->powering_down = false;
 
-	if (priv->wait_for_powerdown) {
-		priv->wait_for_powerdown = false;
-		complete(&priv->powerdown_compl);
-	}
+	epdc_v3p3_off_later(priv);
+}
 
+void mxc_epdc_powerdown(struct mxc_epdc *priv)
+{
+	mutex_lock(&priv->power_mutex);
+	__mxc_epdc_powerdown(priv);
+	mutex_unlock(&priv->power_mutex);
+}
+
+/*
+ * High voltage off now. The caller has made sure that no update is running and
+ * none can be started. 3.3 V follows by itself.
+ */
+void mxc_epdc_rails_off(struct mxc_epdc *priv)
+{
+	cancel_delayed_work_sync(&priv->epdc_done_work);
+
+	mutex_lock(&priv->power_mutex);
+	priv->powering_down = true;
+	__mxc_epdc_powerdown(priv);
+	priv->powering_down = false;
+	mutex_unlock(&priv->power_mutex);
+}
+
+/* Everything off before this returns, for suspend and removal. */
+void mxc_epdc_power_off(struct mxc_epdc *priv)
+{
+	s64 remaining;
+
+	mxc_epdc_rails_off(priv);
+	cancel_delayed_work_sync(&priv->v3p3_off_work);
+
+	mutex_lock(&priv->power_mutex);
+	if (!priv->powered && priv->v3p3_on) {
+		remaining = epdc_discharge_remaining_ms(priv);
+		if (remaining > 0)
+			msleep(remaining);
+		regulator_disable(priv->v3p3_regulator);
+		priv->v3p3_on = false;
+	}
 	mutex_unlock(&priv->power_mutex);
 }
 
@@ -380,12 +497,13 @@ void epdc_init_settings(struct mxc_epdc *priv, struct drm_display_mode *m)
 	clk_disable_unprepare(priv->epdc_clk_pix);
 }
 
-void mxc_epdc_init_sequence(struct mxc_epdc *priv, struct drm_display_mode *m)
+int mxc_epdc_init_sequence(struct mxc_epdc *priv, struct drm_display_mode *m)
 {
 	/* Initialize EPDC, passing pointer to EPDC registers */
 	struct clk *epdc_parent;
 	unsigned long rounded_parent_rate, epdc_pix_rate,
 			rounded_pix_clk, target_pix_clk;
+	int ret;
 
 	/* Enable pix clk for EPDC */
 	clk_prepare_enable(priv->epdc_clk_axi);
@@ -419,19 +537,21 @@ void mxc_epdc_init_sequence(struct mxc_epdc *priv, struct drm_display_mode *m)
 	epdc_init_settings(priv, m);
 
 	priv->in_init = true;
-	mxc_epdc_powerup(priv);
-	mxc_epdc_draw_mode0(priv);
+	ret = mxc_epdc_powerup(priv);
+	if (!ret)
+		ret = mxc_epdc_draw_mode0(priv);
+	if (ret)
+		priv->in_init = false;
 	/* Force power down event */
 	priv->powering_down = true;
 	mxc_epdc_powerdown(priv);
-	priv->updates_active = false;
 
 	/* Disable clocks */
 	clk_disable_unprepare(priv->epdc_clk_axi);
 	clk_disable_unprepare(priv->epdc_clk_pix);
-	priv->hw_ready = true;
 	priv->hw_initializing = false;
 
+	return ret;
 }
 
 int mxc_epdc_init_hw(struct mxc_epdc *priv)
@@ -497,7 +617,7 @@ int mxc_epdc_init_hw(struct mxc_epdc *priv)
 		return PTR_ERR(pinctrl);
 	}
 
-	mutex_init(&priv->power_mutex);
+	mxc_epdc_init_power(priv);
 
 	return 0;
 }
