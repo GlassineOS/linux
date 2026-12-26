@@ -225,6 +225,8 @@ static void mxc_epdc_pipe_disable(struct drm_simple_display_pipe *pipe)
 
 	dev_dbg(priv->drm.dev, "pipe disable\n");
 	mxc_epdc_flush_updates(priv);
+	/* high voltage off before the buffers go away; 3.3 V follows later */
+	mxc_epdc_rails_off(priv);
 
 	if (priv->epdc_mem_virt) {
 		dma_free_wc(priv->drm.dev, priv->epdc_mem_width * priv->epdc_mem_height,
@@ -301,6 +303,8 @@ static int mxc_epdc_pm_suspend(struct device *dev)
 {
 	struct mxc_epdc *priv = dev_get_drvdata(dev);
 	mxc_epdc_flush_updates(priv);
+	/* the PMIC's bus may be suspended next, so wait for the discharge here */
+	mxc_epdc_power_off(priv);
 	return 0;
 }
 
@@ -370,6 +374,10 @@ static void mxc_epdc_remove(struct platform_device *pdev)
 
 	drm_dev_unregister(&priv->drm);
 	drm_kms_helper_poll_fini(&priv->drm);
+	/* runs pipe disable */
+	drm_atomic_helper_shutdown(&priv->drm);
+	mxc_epdc_fini_update(priv);
+	mxc_epdc_power_off(priv);
 	drm_mode_config_cleanup(&priv->drm);
 }
 

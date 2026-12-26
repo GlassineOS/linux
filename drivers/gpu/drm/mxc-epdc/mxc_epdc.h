@@ -8,7 +8,9 @@
 #include <drm/drm_drv.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_simple_kms_helper.h>
+#include <linux/ktime.h>
 #include <linux/thermal.h>
+#include <linux/workqueue.h>
 #include "epdc_regs.h"
 
 #define GRAYSCALE_8BIT				0x1
@@ -74,7 +76,6 @@ struct mxc_epdc {
 	struct display_timing timing;
 	struct imx_epdc_fb_mode imx_mode;
 	void __iomem *iobase;
-	struct completion powerdown_compl;
 	struct clk *epdc_clk_axi;
 	struct clk *epdc_clk_pix;
 	struct regulator *display_regulator;
@@ -103,10 +104,12 @@ struct mxc_epdc {
 	u32 waveform_buffer_size;
 
 	struct mutex power_mutex;
-	bool powered;
+	bool powered;		/* high voltage rails and clocks on */
 	bool powering_down;
+	bool v3p3_on;		/* stays on while the rails discharge */
+	ktime_t hv_off_time;
+	struct delayed_work v3p3_off_work;
 	bool updates_active;
-	int wait_for_powerdown;
 	int pwrdown_delay;
 
 	/* elements related to EPDC updates */

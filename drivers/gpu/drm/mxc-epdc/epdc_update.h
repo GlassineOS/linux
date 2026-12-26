@@ -7,3 +7,4 @@ void mxc_epdc_draw_mode0(struct mxc_epdc *priv);
 int mxc_epdc_init_update(struct mxc_epdc *priv);
 void mxc_epdc_flush_updates(struct mxc_epdc *priv);
 
+void mxc_epdc_fini_update(struct mxc_epdc *priv);

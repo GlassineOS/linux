@@ -1240,3 +1240,12 @@ int mxc_epdc_init_update(struct mxc_epdc *priv)
 
 }
 
+/* after the last pipe disable, nothing can queue updates any more */
+void mxc_epdc_fini_update(struct mxc_epdc *priv)
+{
+	disable_irq(priv->epdc_irq);
+	cancel_work_sync(&priv->epdc_intr_work);
+	cancel_work_sync(&priv->epdc_submit_work);
+	destroy_workqueue(priv->epdc_intr_workqueue);
+	destroy_workqueue(priv->epdc_submit_workqueue);
+}
