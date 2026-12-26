@@ -497,12 +497,13 @@ void epdc_init_settings(struct mxc_epdc *priv, struct drm_display_mode *m)
 	clk_disable_unprepare(priv->epdc_clk_pix);
 }
 
-void mxc_epdc_init_sequence(struct mxc_epdc *priv, struct drm_display_mode *m)
+int mxc_epdc_init_sequence(struct mxc_epdc *priv, struct drm_display_mode *m)
 {
 	/* Initialize EPDC, passing pointer to EPDC registers */
 	struct clk *epdc_parent;
 	unsigned long rounded_parent_rate, epdc_pix_rate,
 			rounded_pix_clk, target_pix_clk;
+	int ret;
 
 	/* Enable pix clk for EPDC */
 	clk_prepare_enable(priv->epdc_clk_axi);
@@ -536,21 +537,21 @@ void mxc_epdc_init_sequence(struct mxc_epdc *priv, struct drm_display_mode *m)
 	epdc_init_settings(priv, m);
 
 	priv->in_init = true;
-	if (mxc_epdc_powerup(priv))
+	ret = mxc_epdc_powerup(priv);
+	if (!ret)
+		ret = mxc_epdc_draw_mode0(priv);
+	if (ret)
 		priv->in_init = false;
-	else
-		mxc_epdc_draw_mode0(priv);
 	/* Force power down event */
 	priv->powering_down = true;
 	mxc_epdc_powerdown(priv);
-	priv->updates_active = false;
 
 	/* Disable clocks */
 	clk_disable_unprepare(priv->epdc_clk_axi);
 	clk_disable_unprepare(priv->epdc_clk_pix);
-	priv->hw_ready = true;
 	priv->hw_initializing = false;
 
+	return ret;
 }
 
 int mxc_epdc_init_hw(struct mxc_epdc *priv)

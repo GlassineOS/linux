@@ -9,10 +9,14 @@
 
 #include <linux/bits.h>
 #include <linux/delay.h>
+#include <linux/minmax.h>
 #include <linux/platform_device.h>
+#include <linux/string.h>
+#include <drm/drm_print.h>
 #include <asm/cacheflush.h>
 #include "mxc_epdc.h"
 #include "epdc_hw.h"
+#include "epdc_update.h"
 #include "epdc_regs.h"
 #include "epdc_waveform.h"
 
@@ -21,16 +25,14 @@
 #define INVALID_LUT	     (-1)
 #define DRY_RUN_NO_LUT	  100
 
-#define MERGE_OK	0
-#define MERGE_FAIL      1
-#define MERGE_BLOCK     2
+/* no interrupt for this long while updates are outstanding: the engine hangs */
+#define EPDC_STALL_MS		10000
+#define EPDC_FLUSH_MS		8000
 
 struct update_desc_list {
 	struct list_head list;
 	struct mxcfb_update_data upd_data;/* Update parameters */
-	u32 epdc_offs;		/* Added to buffer ptr to resolve alignment */
-	u32 epdc_stride;	/* Depends on rotation & whether we skip PxP */
-	u32 update_order;	/* Numeric ordering value for update */
+	u64 seq;		/* age, the oldest pending update goes first */
 };
 
 /* This structure represents a list node containing both
@@ -119,19 +121,6 @@ static void epdc_set_update_area(struct mxc_epdc *priv, u32 addr,
 	val = (height << EPDC_UPD_SIZE_HEIGHT_OFFSET) | width;
 	epdc_write(priv, EPDC_UPD_SIZE, val);
 	epdc_write(priv, EPDC_UPD_STRIDE, stride);
-}
-
-static bool is_free_list_full(struct mxc_epdc *priv)
-{
-	int count = 0;
-	struct update_data_list *plist;
-
-	/* Count buffers in free buffer list */
-	list_for_each_entry(plist, &priv->upd_buf_free_list, list)
-		count++;
-
-	/* Check to see if all buffers are in this list */
-	return (count == priv->max_num_updates);
 }
 
 static inline bool epdc_is_lut_complete(struct mxc_epdc *priv, u32 lut_num)
@@ -298,41 +287,234 @@ static void epdc_done_work_func(struct work_struct *work)
 	mxc_epdc_powerdown(priv);
 }
 
-static int epdc_submit_merge(struct update_desc_list *upd_desc_list,
-				struct update_desc_list *update_to_merge,
-				struct mxc_epdc *priv)
+/********************************************************
+ * Queue rules
+ *
+ * Waiting updates (pending, or collided and to be sent again) never overlap
+ * each other: new content absorbs whatever waits below it. Together with the
+ * HW buffer being written only while the working buffer is idle, this makes
+ * sure that no older update with a weaker mode can pick up newer content.
+ ********************************************************/
+
+static bool epdc_rects_overlap(const struct drm_rect *a,
+			       const struct drm_rect *b)
 {
-	struct mxcfb_update_data *a, *b;
-	struct drm_rect *arect, *brect;
+	return a->x1 < b->x2 && b->x1 < a->x2 && a->y1 < b->y2 && b->y1 < a->y2;
+}
 
-	a = &upd_desc_list->upd_data;
-	b = &update_to_merge->upd_data;
-	arect = &upd_desc_list->upd_data.update_region;
-	brect = &update_to_merge->upd_data.update_region;
+/* overlapping, or sharing an edge or a corner */
+static bool epdc_rects_touch(const struct drm_rect *a, const struct drm_rect *b)
+{
+	return a->x1 <= b->x2 && b->x1 <= a->x2 &&
+	       a->y1 <= b->y2 && b->y1 <= a->y2;
+}
 
-	if (a->update_mode != b->update_mode)
-		a->update_mode = UPDATE_MODE_FULL;
+static void epdc_rect_union(struct drm_rect *a, const struct drm_rect *b)
+{
+	a->x1 = min(a->x1, b->x1);
+	a->y1 = min(a->y1, b->y1);
+	a->x2 = max(a->x2, b->x2);
+	a->y2 = max(a->y2, b->y2);
+}
 
-	if (a->waveform_mode != b->waveform_mode)
-		a->waveform_mode = WAVEFORM_MODE_AUTO;
+/* the rule is written down in include/uapi/drm/mxc_epdc_drm.h */
+static u32 epdc_combine_waveform(struct mxc_epdc *priv, u32 a, u32 b)
+{
+	u32 du = priv->wv_modes.mode_du;
+	u32 gc4 = priv->wv_modes.mode_gc4;
+	u32 gc16 = priv->wv_modes.mode_gc16;
 
-	if ((arect->x1 > brect->x2) ||
-	    (brect->x1 > arect->x2) ||
-	    (arect->y1 > brect->y2) ||
-	    (brect->y1 > arect->y2))
-		return MERGE_FAIL;
+	if (a == b)
+		return a;
+	if (a == gc16 || b == gc16)
+		return gc16;
+	if (a == WAVEFORM_MODE_AUTO || b == WAVEFORM_MODE_AUTO)
+		return WAVEFORM_MODE_AUTO;
+	if ((a == du && b == gc4) || (a == gc4 && b == du))
+		return gc4;
+	return gc16;
+}
 
-	arect->x1 = min(arect->x1, brect->x1);
-	arect->x2 = max(arect->x2, brect->x2);
-	arect->y1 = min(arect->y1, brect->y1);
-	arect->y2 = max(arect->y2, brect->y2);
+static bool epdc_same_modes(const struct update_desc_list *a,
+			    const struct update_desc_list *b)
+{
+	return a->upd_data.waveform_mode == b->upd_data.waveform_mode &&
+	       a->upd_data.update_mode == b->upd_data.update_mode;
+}
 
-	/* Merged update should take on the earliest order */
-	upd_desc_list->update_order =
-		(upd_desc_list->update_order > update_to_merge->update_order) ?
-		upd_desc_list->update_order : update_to_merge->update_order;
+static void epdc_merge(struct mxc_epdc *priv, struct update_desc_list *into,
+		       const struct update_desc_list *from)
+{
+	epdc_rect_union(&into->upd_data.update_region,
+			&from->upd_data.update_region);
+	into->upd_data.waveform_mode =
+		epdc_combine_waveform(priv, into->upd_data.waveform_mode,
+				      from->upd_data.waveform_mode);
+	if (from->upd_data.update_mode == UPDATE_MODE_FULL)
+		into->upd_data.update_mode = UPDATE_MODE_FULL;
+	into->seq = min(into->seq, from->seq);
+}
 
-	return MERGE_OK;
+/*
+ * May two updates which only touch be sent as one? Only if they ask for the
+ * same and the rectangle around both does not reach one that asks for
+ * something else.
+ */
+static bool epdc_may_join(struct mxc_epdc *priv,
+			  const struct update_desc_list *target,
+			  const struct update_desc_list *other)
+{
+	struct drm_rect around = target->upd_data.update_region;
+	struct update_desc_list *desc;
+	struct update_data_list *data;
+
+	if (!epdc_same_modes(target, other) ||
+	    !epdc_rects_touch(&target->upd_data.update_region,
+			      &other->upd_data.update_region))
+		return false;
+
+	epdc_rect_union(&around, &other->upd_data.update_region);
+
+	list_for_each_entry(desc, &priv->upd_pending_list, list)
+		if (desc != target && !epdc_same_modes(target, desc) &&
+		    epdc_rects_overlap(&around, &desc->upd_data.update_region))
+			return false;
+	list_for_each_entry(data, &priv->upd_buf_collision_list, list)
+		if (!epdc_same_modes(target, data->update_desc) &&
+		    epdc_rects_overlap(&around,
+				       &data->update_desc->upd_data.update_region))
+			return false;
+
+	return true;
+}
+
+/*
+ * Take every waiting update which overlaps "target" into it, and with "join"
+ * also those which can be started now and only touch it. "target" may be on
+ * the pending list, but not on the collision list.
+ */
+static void epdc_coalesce(struct mxc_epdc *priv,
+			  struct update_desc_list *target, bool join)
+{
+	struct update_desc_list *desc;
+	struct update_data_list *data;
+
+again:
+	list_for_each_entry(desc, &priv->upd_pending_list, list) {
+		if (desc == target)
+			continue;
+		if (epdc_rects_overlap(&target->upd_data.update_region,
+				       &desc->upd_data.update_region) ||
+		    (join && epdc_may_join(priv, target, desc))) {
+			epdc_merge(priv, target, desc);
+			list_del(&desc->list);
+			kfree(desc);
+			goto again;
+		}
+	}
+
+	list_for_each_entry(data, &priv->upd_buf_collision_list, list) {
+		desc = data->update_desc;
+		if (epdc_rects_overlap(&target->upd_data.update_region,
+				       &desc->upd_data.update_region) ||
+		    (join && !data->collision_mask &&
+		     epdc_may_join(priv, target, desc))) {
+			epdc_merge(priv, target, desc);
+			kfree(desc);
+			data->update_desc = NULL;
+			list_move_tail(&data->list, &priv->upd_buf_free_list);
+			goto again;
+		}
+	}
+}
+
+/* queue_mutex held */
+static bool epdc_is_idle(struct mxc_epdc *priv)
+{
+	return !priv->cur_update && !priv->luts_busy &&
+	       list_empty(&priv->upd_pending_list) &&
+	       list_empty(&priv->upd_buf_collision_list);
+}
+
+/* queue_mutex held; wake whoever waits for the queue to drain */
+static void epdc_set_idle(struct mxc_epdc *priv)
+{
+	WRITE_ONCE(priv->idle, true);
+	wake_up_all(&priv->idle_wq);
+}
+
+/*
+ * Drop everything that is queued or running. After this the driver no longer
+ * knows what the panel shows. queue_mutex held.
+ */
+static void epdc_abort(struct mxc_epdc *priv, int status)
+{
+	struct update_desc_list *desc, *temp_desc;
+	struct update_data_list *data, *temp_data;
+	int i;
+
+	if (!epdc_is_idle(priv))
+		drm_err(&priv->drm, "dropping updates: %d\n", status);
+
+	list_for_each_entry_safe(desc, temp_desc, &priv->upd_pending_list, list) {
+		list_del(&desc->list);
+		kfree(desc);
+	}
+	list_for_each_entry_safe(data, temp_data,
+				 &priv->upd_buf_collision_list, list) {
+		kfree(data->update_desc);
+		data->update_desc = NULL;
+		list_move_tail(&data->list, &priv->upd_buf_free_list);
+	}
+	if (priv->cur_update) {
+		kfree(priv->cur_update->update_desc);
+		priv->cur_update->update_desc = NULL;
+		list_add_tail(&priv->cur_update->list, &priv->upd_buf_free_list);
+		priv->cur_update = NULL;
+		if (priv->powered) {
+			epdc_working_buf_intr(priv, false);
+			epdc_clear_working_buf_irq(priv);
+		}
+	}
+	for (i = 0; i < priv->num_luts; i++) {
+		if (!(priv->luts_busy & BIT_ULL(i)) || !priv->powered)
+			continue;
+		epdc_lut_complete_intr(priv, i, false);
+		epdc_clear_lut_complete_irq(priv, i);
+	}
+	priv->luts_busy = 0;
+
+	epdc_set_idle(priv);
+}
+
+/* The engine hangs: give up and switch the high voltage off. queue_mutex held. */
+static void epdc_give_up(struct mxc_epdc *priv)
+{
+	priv->failed = true;
+	epdc_abort(priv, -ETIMEDOUT);
+	priv->powering_down = true;
+	mxc_epdc_powerdown(priv);
+}
+
+static void epdc_stall_work_func(struct work_struct *work)
+{
+	struct mxc_epdc *priv = container_of(work, struct mxc_epdc,
+					     stall_work.work);
+	unsigned long deadline;
+
+	mutex_lock(&priv->queue_mutex);
+	if (!epdc_is_idle(priv)) {
+		deadline = priv->last_progress +
+			   msecs_to_jiffies(EPDC_STALL_MS);
+		if (time_before(jiffies, deadline)) {
+			mod_delayed_work(system_wq, &priv->stall_work,
+					 deadline - jiffies);
+		} else {
+			drm_err(&priv->drm, "the display engine hangs\n");
+			epdc_give_up(priv);
+		}
+	}
+	mutex_unlock(&priv->queue_mutex);
 }
 
 static void epdc_from_rgb_clear_lower_nibble(struct drm_rect *clip, void *vaddr, int pitch, u8 *dst, int dst_pitch)
@@ -497,7 +679,7 @@ static int epdc_choose_next_lut(struct mxc_epdc *priv, int *next_lut)
 	 * bit set (indicating it has completed but not yet been
 	 * processed).
 	 */
-	used_luts = luts_status | unprocessed_luts;
+	used_luts = luts_status | unprocessed_luts | priv->luts_busy;
 
 	/*
 	 * Selecting a LUT to minimize incidence of TCE Underrun Error
@@ -533,209 +715,94 @@ static int epdc_choose_next_lut(struct mxc_epdc *priv, int *next_lut)
 
 
 
+static int epdc_num_concurrent(struct mxc_epdc *priv)
+{
+	/* 16 LUTs with 5 bit waveforms */
+	if (priv->rev < 20 ||
+	    priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P5N)
+		return 16;
+	return priv->num_luts;
+}
+
+static struct update_data_list *epdc_ready_collision(struct mxc_epdc *priv)
+{
+	struct update_data_list *data;
+
+	list_for_each_entry(data, &priv->upd_buf_collision_list, list)
+		if (!data->collision_mask)
+			return data;
+
+	return NULL;
+}
+
 static void epdc_submit_work_func(struct work_struct *work)
 {
-	struct update_data_list *next_update, *temp_update;
-	struct update_desc_list *next_desc, *temp_desc;
 	struct mxc_epdc *priv =
 		container_of(work, struct mxc_epdc, epdc_submit_work);
-	struct update_data_list *upd_data_list = NULL;
-	struct drm_rect adj_update_region, *upd_region;
-	bool end_merge = false;
-	u32 update_addr;
-	uint8_t *update_addr_virt;
-	int ret;
+	struct update_data_list *upd_data_list;
+	struct update_desc_list *desc, *oldest = NULL;
+	struct drm_rect *region;
+	int lut, y, ret;
 
 	/* Protect access to buffer queues and to update HW */
 	mutex_lock(&priv->queue_mutex);
 
 	/*
-	 * Are any of our collision updates able to go now?
-	 * Go through all updates in the collision list and check to see
-	 * if the collision mask has been fully cleared
+	 * One update at a time goes through the working buffer. Nothing is
+	 * waited for here: the interrupt work queues this again when the
+	 * working buffer or a LUT becomes free.
 	 */
-	list_for_each_entry_safe(next_update, temp_update,
-				&priv->upd_buf_collision_list, list) {
+	if (priv->cur_update)
+		goto out;
 
-		if (next_update->collision_mask != 0)
-			continue;
-
-		dev_dbg(priv->drm.dev, "A collision update is ready to go!\n");
-
-		/* Force waveform mode to auto for resubmitted collisions */
-		next_update->update_desc->upd_data.waveform_mode =
-			WAVEFORM_MODE_AUTO;
-
-		/*
-		 * We have a collision cleared, so select it for resubmission.
-		 * If an update is already selected, attempt to merge.
-		 */
-		if (!upd_data_list) {
-			upd_data_list = next_update;
-			list_del_init(&next_update->list);
-		} else {
-			switch (epdc_submit_merge(upd_data_list->update_desc,
-						next_update->update_desc,
-						priv)) {
-			case MERGE_OK:
-				dev_dbg(priv->drm.dev,
-					"Update merged [collision]\n");
-				list_del_init(&next_update->update_desc->list);
-				kfree(next_update->update_desc);
-				next_update->update_desc = NULL;
-				list_del_init(&next_update->list);
-				/* Add to free buffer list */
-				list_add_tail(&next_update->list,
-					 &priv->upd_buf_free_list);
-				break;
-			case MERGE_FAIL:
-				dev_dbg(priv->drm.dev,
-					"Update not merged [collision]\n");
-				break;
-			case MERGE_BLOCK:
-				dev_dbg(priv->drm.dev,
-					"Merge blocked [collision]\n");
-				end_merge = true;
-				break;
-			}
-
-			if (end_merge) {
-				end_merge = false;
-				break;
-			}
-		}
-	}
-
-	/*
-	 * If we didn't find a collision update ready to go, we
-	 * need to get a free buffer and match it to a pending update.
-	 */
-
-	/*
-	 * Can't proceed if there are no free buffers (and we don't
-	 * already have a collision update selected)
-	 */
+	upd_data_list = epdc_ready_collision(priv);
 	if (!upd_data_list &&
-		list_empty(&priv->upd_buf_free_list)) {
-		mutex_unlock(&priv->queue_mutex);
-		return;
+	    (list_empty(&priv->upd_pending_list) ||
+	     list_empty(&priv->upd_buf_free_list)))
+		goto out;
+
+	ret = mxc_epdc_powerup(priv);
+	if (ret) {
+		epdc_abort(priv, ret);
+		goto out;
 	}
 
-	list_for_each_entry_safe(next_desc, temp_desc,
-			&priv->upd_pending_list, list) {
+	if (!epdc_any_luts_available(priv))
+		goto out;
+	epdc_choose_next_lut(priv, &lut);
+	if (lut == INVALID_LUT || lut >= epdc_num_concurrent(priv))
+		goto out;
 
-		dev_dbg(priv->drm.dev, "Found a pending update!\n");
+	if (upd_data_list) {
+		list_del_init(&upd_data_list->list);
+	} else {
+		list_for_each_entry(desc, &priv->upd_pending_list, list)
+			if (!oldest || desc->seq < oldest->seq)
+				oldest = desc;
+		upd_data_list = list_first_entry(&priv->upd_buf_free_list,
+						 struct update_data_list, list);
+		list_del_init(&upd_data_list->list);
+		list_del_init(&oldest->list);
+		upd_data_list->update_desc = oldest;
+	}
+	desc = upd_data_list->update_desc;
+	epdc_coalesce(priv, desc, true);
+	upd_data_list->lut_num = lut;
+	region = &desc->upd_data.update_region;
 
-		if (!upd_data_list) {
-			if (list_empty(&priv->upd_buf_free_list))
-				break;
-			upd_data_list =
-				list_entry(priv->upd_buf_free_list.next,
-					struct update_data_list, list);
-			list_del_init(&upd_data_list->list);
-			upd_data_list->update_desc = next_desc;
-			list_del_init(&next_desc->list);
-		} else {
-			switch (epdc_submit_merge(upd_data_list->update_desc,
-					next_desc, priv)) {
-			case MERGE_OK:
-				dev_dbg(priv->drm.dev,
-					"Update merged [queue]\n");
-				list_del_init(&next_desc->list);
-				kfree(next_desc);
-				break;
-			case MERGE_FAIL:
-				dev_dbg(priv->drm.dev,
-					"Update not merged [queue]\n");
-				break;
-			case MERGE_BLOCK:
-				dev_dbg(priv->drm.dev,
-					"Merge blocked [collision]\n");
-				end_merge = true;
-				break;
-			}
+	/* the working buffer is idle, the HW buffer may be changed */
+	for (y = region->y1; y < region->y2; y++) {
+		size_t offs = y * priv->epdc_mem_width + region->x1;
 
-			if (end_merge)
-				break;
-		}
+		memcpy((u8 *)priv->epdc_mem_virt + offs, priv->staging + offs,
+		       drm_rect_width(region));
 	}
 
-	/* Is update list empty? */
-	if (!upd_data_list) {
-		mutex_unlock(&priv->queue_mutex);
-		return;
-	}
-
-	if ((!priv->powered)
-		|| priv->powering_down)
-		mxc_epdc_powerup(priv);
-
-	/*
-	 * Set update buffer pointer to the start of
-	 * the update region in the frame buffer.
-	 */
-	upd_region = &upd_data_list->update_desc->upd_data.update_region;
-	update_addr = priv->epdc_mem_phys +
-		((upd_region->y1 * priv->epdc_mem_width) +
-		upd_region->x1);
-	update_addr_virt = (u8 *)(priv->epdc_mem_virt) +
-		((upd_region->y1 * priv->epdc_mem_width) +
-		upd_region->x1);
-	upd_data_list->update_desc->epdc_stride = priv->epdc_mem_width;
-
-	adj_update_region = upd_data_list->update_desc->upd_data.update_region;
-	/*
-	 * Is the working buffer idle?
-	 * If the working buffer is busy, we must wait for the resource
-	 * to become free. The IST will signal this event.
-	 */
-	if (priv->cur_update != NULL) {
-		dev_dbg(priv->drm.dev, "working buf busy!\n");
-
-		/* Initialize event signalling an update resource is free */
-		init_completion(&priv->update_res_free);
-
-		priv->waiting_for_wb = true;
-
-		/* Leave spinlock while waiting for WB to complete */
-		mutex_unlock(&priv->queue_mutex);
-		wait_for_completion(&priv->update_res_free);
-		mutex_lock(&priv->queue_mutex);
-	}
-
-	/*
-	 * If there are no LUTs available,
-	 * then we must wait for the resource to become free.
-	 * The IST will signal this event.
-	 */
-	if (!epdc_any_luts_available(priv)) {
-		dev_dbg(priv->drm.dev, "no luts available!\n");
-
-		/* Initialize event signalling an update resource is free */
-		init_completion(&priv->update_res_free);
-
-		priv->waiting_for_lut = true;
-
-		/* Leave spinlock while waiting for LUT to free up */
-		mutex_unlock(&priv->queue_mutex);
-		wait_for_completion(&priv->update_res_free);
-		mutex_lock(&priv->queue_mutex);
-	}
-
-	ret = epdc_choose_next_lut(priv, &upd_data_list->lut_num);
-
-	/* LUTs are available, so we get one here */
 	priv->cur_update = upd_data_list;
+	priv->luts_busy |= BIT_ULL(lut);
+	priv->last_progress = jiffies;
 
-	/* Reset mask for LUTS that have completed during WB processing */
-	priv->luts_complete_wb = 0;
-
-	/* Mark LUT with order */
-	priv->lut_update_order[upd_data_list->lut_num] =
-			upd_data_list->update_desc->update_order;
-
-	epdc_lut_complete_intr(priv, upd_data_list->lut_num,
-				       true);
+	epdc_lut_complete_intr(priv, lut, true);
 
 	/* Enable Collision and WB complete IRQs */
 	epdc_working_buf_intr(priv, true);
@@ -745,69 +812,46 @@ static void epdc_submit_work_func(struct work_struct *work)
 
 	/* Program EPDC update to process buffer */
 
-	epdc_set_update_area(priv, update_addr,
-			     adj_update_region.x1, adj_update_region.y1,
-			     drm_rect_width(&adj_update_region),
-			     drm_rect_height(&adj_update_region),
-			     upd_data_list->update_desc->epdc_stride);
+	epdc_set_update_area(priv,
+			     priv->epdc_mem_phys +
+			     region->y1 * priv->epdc_mem_width + region->x1,
+			     region->x1, region->y1,
+			     drm_rect_width(region), drm_rect_height(region),
+			     priv->epdc_mem_width);
 
 	if (priv->wv_modes_update &&
-		(upd_data_list->update_desc->upd_data.waveform_mode
-			== WAVEFORM_MODE_AUTO)) {
+	    desc->upd_data.waveform_mode == WAVEFORM_MODE_AUTO) {
 		mxc_epdc_set_update_waveform(priv, &priv->wv_modes);
 		priv->wv_modes_update = false;
 	}
 
-	epdc_submit_update(priv, upd_data_list->lut_num,
-			   upd_data_list->update_desc->upd_data.waveform_mode,
-			   upd_data_list->update_desc->upd_data.update_mode,
-			   false,
-			   false, 0);
+	epdc_submit_update(priv, lut, desc->upd_data.waveform_mode,
+			   desc->upd_data.update_mode, false, false, 0);
 
+out:
 	/* Release buffer queues */
 	mutex_unlock(&priv->queue_mutex);
 }
 
+/*
+ * Wait until nothing is queued or running. The caller has stopped new updates
+ * from being queued.
+ */
 void mxc_epdc_flush_updates(struct mxc_epdc *priv)
 {
-	int ret;
-
-	if (priv->in_init)
+	if (wait_event_timeout(priv->idle_wq, READ_ONCE(priv->idle),
+			       msecs_to_jiffies(EPDC_FLUSH_MS)))
 		return;
 
-	/* Grab queue lock to prevent any new updates from being submitted */
 	mutex_lock(&priv->queue_mutex);
-
-	/*
-	 * 3 places to check for updates that are active or pending:
-	 *   1) Updates in the pending list
-	 *   2) Update buffers in use (e.g., PxP processing)
-	 *   3) Active updates to panel - We can key off of EPDC
-	 *      power state to know if we have active updates.
-	 */
-	if (!list_empty(&priv->upd_pending_list) ||
-		!is_free_list_full(priv) ||
-		(priv->updates_active == true)) {
-		/* Initialize event signalling updates are done */
-		init_completion(&priv->updates_done);
-		priv->waiting_for_idle = true;
-
-		mutex_unlock(&priv->queue_mutex);
-		/* Wait for any currently active updates to complete */
-		ret = wait_for_completion_timeout(&priv->updates_done,
-						msecs_to_jiffies(8000));
-		if (!ret)
-			dev_err(priv->drm.dev,
-				"Flush updates timeout! ret = 0x%x\n", ret);
-
-		mutex_lock(&priv->queue_mutex);
-		priv->waiting_for_idle = false;
+	if (!epdc_is_idle(priv)) {
+		drm_err(&priv->drm, "Flush updates timeout!\n");
+		epdc_give_up(priv);
 	}
-
 	mutex_unlock(&priv->queue_mutex);
 }
 
-void mxc_epdc_draw_mode0(struct mxc_epdc *priv)
+int mxc_epdc_draw_mode0(struct mxc_epdc *priv)
 {
 	u32 *upd_buf_ptr;
 	int i;
@@ -831,75 +875,90 @@ void mxc_epdc_draw_mode0(struct mxc_epdc *priv)
 
 	/* Will timeout after ~4-5 seconds */
 
+	/*
+	 * The LUT may not have started yet, so also wait for its interrupt
+	 * (which clears in_init): the rails go off after this, and the next
+	 * update's interrupts must not be taken for the init update's.
+	 */
 	for (i = 0; i < 40; i++) {
-		if (!epdc_is_lut_active(priv, 0)) {
+		if (!epdc_is_lut_active(priv, 0) && !READ_ONCE(priv->in_init)) {
 			dev_dbg(priv->drm.dev, "Mode0 init complete\n");
-			return;
+			return 0;
 		}
 		msleep(100);
 	}
 
 	dev_err(priv->drm.dev, "Mode0 init failed!\n");
+	epdc_working_buf_intr(priv, false);
+	epdc_lut_complete_intr(priv, 0, false);
+	return -ETIMEDOUT;
 }
 
 
-int mxc_epdc_send_single_update(struct drm_rect *clip, int pitch, void *vaddr,
-				struct mxc_epdc *priv)
+/* queue one update; the content of "clip" is copied before this returns */
+static int epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
+			     int pitch, void *vaddr)
 {
 	struct update_desc_list *upd_desc;
-
-	if ((priv->rev < 30) || (priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P4N))
-		epdc_from_rgb_clear_lower_nibble(clip, vaddr, pitch,
-						 (u8 *)priv->epdc_mem_virt,
-						 priv->epdc_mem_width);
-	else
-		epdc_from_rgb_shift(clip, vaddr, pitch,
-				    (u8 *)priv->epdc_mem_virt,
-				    priv->epdc_mem_width);
-
-	/* Has EPDC HW been initialized? */
-	if (!priv->hw_ready) {
-		/* Throw message if we are not mid-initialization */
-		if (!priv->hw_initializing)
-			dev_err(priv->drm.dev, "Display HW not properly initialized. Aborting update.\n");
-		return -EPERM;
-	}
+	struct drm_rect area = *clip;
+	int ret = 0;
 
 	mutex_lock(&priv->queue_mutex);
 
-	if (priv->waiting_for_idle) {
-		dev_dbg(priv->drm.dev, "EPDC not active. Update request abort.\n");
-		mutex_unlock(&priv->queue_mutex);
-		return -EPERM;
+	if (!priv->hw_ready || priv->suspended) {
+		ret = -ENODEV;
+		goto out;
+	}
+	if (priv->failed) {
+		ret = -EIO;
+		goto out;
 	}
 
-
-	/*
-	 * Create new update data structure, fill it with new update
-	 * data and add it to the list of pending updates
-	 */
-	upd_desc = kzalloc(sizeof(struct update_desc_list), GFP_KERNEL);
+	upd_desc = kzalloc(sizeof(*upd_desc), GFP_KERNEL);
 	if (!upd_desc) {
-		mutex_unlock(&priv->queue_mutex);
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto out;
 	}
-	/* Initialize per-update marker list */
+
+	if ((priv->rev < 30) || (priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P4N))
+		epdc_from_rgb_clear_lower_nibble(&area, vaddr, pitch,
+						 priv->staging,
+						 priv->epdc_mem_width);
+	else
+		epdc_from_rgb_shift(&area, vaddr, pitch, priv->staging,
+				    priv->epdc_mem_width);
+
 	upd_desc->upd_data.update_region = *clip;
 	upd_desc->upd_data.waveform_mode = WAVEFORM_MODE_AUTO;
 	upd_desc->upd_data.temp = TEMP_USE_AMBIENT;
 	upd_desc->upd_data.update_mode = UPDATE_MODE_PARTIAL;
-	upd_desc->update_order = priv->order_cnt++;
+	upd_desc->seq = priv->next_seq++;
+
+	/* the stall timer starts with the first update after a rest */
+	if (epdc_is_idle(priv))
+		priv->last_progress = jiffies;
+
+	/* newer content replaces what waits below it */
+	epdc_coalesce(priv, upd_desc, false);
 	list_add_tail(&upd_desc->list, &priv->upd_pending_list);
-
-	/* Queued update scheme processing */
-
+	WRITE_ONCE(priv->idle, false);
+	schedule_delayed_work(&priv->stall_work,
+			      msecs_to_jiffies(EPDC_STALL_MS));
+out:
 	mutex_unlock(&priv->queue_mutex);
 
 	/* Signal workqueue to handle new update */
-	queue_work(priv->epdc_submit_workqueue,
-		   &priv->epdc_submit_work);
+	if (!ret)
+		queue_work(priv->epdc_submit_workqueue,
+			   &priv->epdc_submit_work);
 
-	return 0;
+	return ret;
+}
+
+int mxc_epdc_send_single_update(struct drm_rect *clip, int pitch, void *vaddr,
+				struct mxc_epdc *priv)
+{
+	return epdc_queue_update(priv, clip, pitch, vaddr);
 }
 
 static void epdc_intr_work_func(struct work_struct *work)
@@ -907,35 +966,30 @@ static void epdc_intr_work_func(struct work_struct *work)
 	struct mxc_epdc *priv =
 		container_of(work, struct mxc_epdc, epdc_intr_work);
 	struct update_data_list *collision_update;
-	u64 temp_mask;
-	u32 lut;
-	bool ignore_collision = false;
-	int i;
-	bool wb_lut_done = false;
-	bool free_update = true;
-	u32 epdc_luts_active, epdc_wb_busy, epdc_luts_avail, epdc_lut_cancelled;
-	u32 epdc_collision;
+	struct drm_rect *region, collided, panel;
+	u32 epdc_wb_busy, epdc_lut_cancelled, epdc_collision;
 	u64 epdc_irq_stat;
-	bool epdc_waiting_on_wb;
 	u32 coll_coord, coll_size;
+	int i, lut;
 
 	/* Protect access to buffer queues and to update HW */
 	mutex_lock(&priv->queue_mutex);
 
+	/* nothing runs, and the registers may have no clock */
+	if (!priv->cur_update && !priv->luts_busy)
+		goto out;
+
 	/* Capture EPDC status one time to limit exposure to race conditions */
-	epdc_luts_active = epdc_any_luts_active(priv);
 	epdc_wb_busy = epdc_is_working_buffer_busy(priv);
 	epdc_lut_cancelled = epdc_is_lut_cancelled(priv);
-	epdc_luts_avail = epdc_any_luts_available(priv);
 	epdc_collision = epdc_is_collision(priv);
 
 	epdc_irq_stat = (u64)epdc_read(priv, EPDC_IRQ1) |
 			((u64)epdc_read(priv, EPDC_IRQ2) << 32);
-	epdc_waiting_on_wb = (priv->cur_update != NULL) ? true : false;
 
 	/* Free any LUTs that have completed */
 	for (i = 0; i < priv->num_luts; i++) {
-		if ((epdc_irq_stat & (1ULL << i)) == 0)
+		if (!(epdc_irq_stat & BIT_ULL(i)))
 			continue;
 
 		dev_dbg(priv->drm.dev, "LUT %d completed\n", i);
@@ -949,41 +1003,97 @@ static void epdc_intr_work_func(struct work_struct *work)
 		 * the completed LUT.
 		 */
 		list_for_each_entry(collision_update,
-				    &priv->upd_buf_collision_list, list) {
-			collision_update->collision_mask =
-			    collision_update->collision_mask & ~BIT(i);
-		}
+				    &priv->upd_buf_collision_list, list)
+			collision_update->collision_mask &= ~BIT_ULL(i);
 
 		epdc_clear_lut_complete_irq(priv, i);
 
-		priv->luts_complete_wb |= 1ULL << i;
-
-		priv->lut_update_order[i] = 0;
-
-		/* Signal completion if submit workqueue needs a LUT */
-		if (priv->waiting_for_lut) {
-			complete(&priv->update_res_free);
-			priv->waiting_for_lut = false;
-		}
-
-		/*
-		 * Detect race condition where WB and its LUT complete
-		 * (i.e. full update completes) in one swoop
-		 */
-		if (epdc_waiting_on_wb &&
-			(i == priv->cur_update->lut_num))
-			wb_lut_done = true;
+		priv->luts_busy &= ~BIT_ULL(i);
+		priv->last_progress = jiffies;
 	}
 
-	/* Check to see if all updates have completed */
-	if (list_empty(&priv->upd_pending_list) &&
-		is_free_list_full(priv) &&
-		!epdc_waiting_on_wb &&
-		!epdc_luts_active) {
+	/* Is Working Buffer busy? Can't submit another update until done */
+	if (!priv->cur_update || epdc_wb_busy)
+		goto out;
 
-		priv->updates_active = false;
+	/* The working buffer has completed: update queues, check collisions */
+	dev_dbg(priv->drm.dev, "Working buffer completed\n");
+	lut = priv->cur_update->lut_num;
 
-		if (priv->pwrdown_delay != FB_POWERDOWN_DISABLE) {
+	/*
+	 * The update is void if it changed no pixel, or if all of them
+	 * collided. Either way its LUT does not run and will not complete.
+	 */
+	if (epdc_lut_cancelled) {
+		/*
+		 * Even though the LUT is cancelled in HW, the LUT
+		 * complete bit may be set if AUTOWV not used.
+		 */
+		epdc_lut_complete_intr(priv, lut, false);
+		epdc_clear_lut_complete_irq(priv, lut);
+		priv->luts_busy &= ~BIT_ULL(lut);
+	}
+
+	if (epdc_collision) {
+		/*
+		 * Send the collided part again when the LUTs in the way are
+		 * done. It reads the HW buffer of that time, so it cannot
+		 * bring back old content.
+		 */
+		priv->cur_update->collision_mask =
+			priv->epdc_colliding_luts & priv->luts_busy &
+			~BIT_ULL(lut);
+
+		dev_dbg(priv->drm.dev, "Collision mask = 0x%llx\n",
+			priv->epdc_colliding_luts);
+
+		/*
+		 * For EPDC 2.0 and later, minimum collision bounds
+		 * are provided by HW.  Recompute new bounds here.
+		 */
+		coll_coord = epdc_read(priv, EPDC_UPD_COL_CORD);
+		coll_size = epdc_read(priv, EPDC_UPD_COL_SIZE);
+		drm_rect_init(&collided,
+			(coll_coord & EPDC_UPD_COL_CORD_XCORD_MASK)
+				>> EPDC_UPD_COL_CORD_XCORD_OFFSET,
+			(coll_coord & EPDC_UPD_COL_CORD_YCORD_MASK)
+				>> EPDC_UPD_COL_CORD_YCORD_OFFSET,
+			(coll_size & EPDC_UPD_COL_SIZE_WIDTH_MASK)
+				>> EPDC_UPD_COL_SIZE_WIDTH_OFFSET,
+			(coll_size & EPDC_UPD_COL_SIZE_HEIGHT_MASK)
+				>> EPDC_UPD_COL_SIZE_HEIGHT_OFFSET);
+		/* never copy outside the buffers, whatever HW says */
+		region = &priv->cur_update->update_desc->upd_data.update_region;
+		drm_rect_init(&panel, 0, 0, priv->epdc_mem_width,
+			      priv->epdc_mem_height);
+		if (drm_rect_intersect(&collided, &panel))
+			*region = collided;
+
+		/* Move to collision list */
+		list_add_tail(&priv->cur_update->list,
+			      &priv->upd_buf_collision_list);
+	} else {
+		/* Free update descriptor */
+		kfree(priv->cur_update->update_desc);
+		priv->cur_update->update_desc = NULL;
+
+		/* Add to free buffer list */
+		list_add_tail(&priv->cur_update->list,
+			      &priv->upd_buf_free_list);
+	}
+
+	/* Clear current update */
+	priv->cur_update = NULL;
+	priv->last_progress = jiffies;
+
+	/* Clear IRQ for working buffer */
+	epdc_working_buf_intr(priv, false);
+	epdc_clear_working_buf_irq(priv);
+
+out:
+	if (epdc_is_idle(priv)) {
+		cancel_delayed_work(&priv->stall_work);
+		if (priv->powered && priv->pwrdown_delay != FB_POWERDOWN_DISABLE) {
 			/*
 			 * Set variable to prevent overlapping
 			 * enable/disable requests
@@ -993,170 +1103,13 @@ static void epdc_intr_work_func(struct work_struct *work)
 			/* Schedule task to disable EPDC HW until next update */
 			schedule_delayed_work(&priv->epdc_done_work,
 				msecs_to_jiffies(priv->pwrdown_delay));
-
-			/* Reset counter to reduce chance of overflow */
-			priv->order_cnt = 0;
 		}
-
-		if (priv->waiting_for_idle)
-			complete(&priv->updates_done);
-	}
-
-	/* Is Working Buffer busy? */
-	if (epdc_wb_busy) {
-		/* Can't submit another update until WB is done */
-		mutex_unlock(&priv->queue_mutex);
-		return;
-	}
-
-	/*
-	 * Were we waiting on working buffer?
-	 * If so, update queues and check for collisions
-	 */
-	if (epdc_waiting_on_wb) {
-		dev_dbg(priv->drm.dev, "\nWorking buffer completed\n");
-
-		/* Signal completion if submit workqueue was waiting on WB */
-		if (priv->waiting_for_wb) {
-			complete(&priv->update_res_free);
-			priv->waiting_for_wb = false;
-		}
-
-		if (epdc_lut_cancelled && !epdc_collision) {
-			/*
-			 * Note: The update may be cancelled (void) if all
-			 * pixels collided. In that case we handle it as a
-			 * collision, not a cancel.
-			 */
-
-			/* Clear LUT status (might be set if no AUTOWV used) */
-
-			/*
-			 * Disable and clear IRQ for the LUT used.
-			 * Even though LUT is cancelled in HW, the LUT
-			 * complete bit may be set if AUTOWV not used.
-			 */
-			epdc_lut_complete_intr(priv,
-					priv->cur_update->lut_num, false);
-			epdc_clear_lut_complete_irq(priv,
-					priv->cur_update->lut_num);
-
-			priv->lut_update_order[priv->cur_update->lut_num] = 0;
-
-			/* Signal completion if submit workqueue needs a LUT */
-			if (priv->waiting_for_lut) {
-				complete(&priv->update_res_free);
-				priv->waiting_for_lut = false;
-			}
-		} else if (epdc_collision) {
-			/* Check list of colliding LUTs, and add to our collision mask */
-			priv->cur_update->collision_mask =
-			    priv->epdc_colliding_luts;
-
-			/* Clear collisions that completed since WB began */
-			priv->cur_update->collision_mask &=
-				~priv->luts_complete_wb;
-
-			dev_dbg(priv->drm.dev, "Collision mask = 0x%llx\n",
-			       priv->epdc_colliding_luts);
-
-			/*
-			 * For EPDC 2.0 and later, minimum collision bounds
-			 * are provided by HW.  Recompute new bounds here.
-			 */
-
-			coll_coord = epdc_read(priv, EPDC_UPD_COL_CORD);
-			coll_size = epdc_read(priv, EPDC_UPD_COL_SIZE);
-			drm_rect_init(&priv->cur_update->update_desc->upd_data.update_region,
-				(coll_coord & EPDC_UPD_COL_CORD_XCORD_MASK)
-					>> EPDC_UPD_COL_CORD_XCORD_OFFSET,
-				(coll_coord & EPDC_UPD_COL_CORD_YCORD_MASK)
-					>> EPDC_UPD_COL_CORD_YCORD_OFFSET,
-				((coll_size & EPDC_UPD_COL_SIZE_WIDTH_MASK)
-					>> EPDC_UPD_COL_SIZE_WIDTH_OFFSET),
-				((coll_size & EPDC_UPD_COL_SIZE_HEIGHT_MASK)
-					>> EPDC_UPD_COL_SIZE_HEIGHT_OFFSET));
-
-			/*
-			 * If we collide with newer updates, then
-			 * we don't need to re-submit the update. The
-			 * idea is that the newer updates should take
-			 * precedence anyways, so we don't want to
-			 * overwrite them.
-			 */
-			for (temp_mask = priv->cur_update->collision_mask, lut = 0;
-				temp_mask != 0;
-				lut++, temp_mask = temp_mask >> 1) {
-				if (!(temp_mask & 0x1))
-					continue;
-
-				if (priv->lut_update_order[lut] >=
-					priv->cur_update->update_desc->update_order) {
-					dev_dbg(priv->drm.dev,
-						"Ignoring collision with newer update.\n");
-					ignore_collision = true;
-					break;
-				}
-			}
-
-			if (!ignore_collision) {
-				free_update = false;
-
-				/* Move to collision list */
-				list_add_tail(&priv->cur_update->list,
-					 &priv->upd_buf_collision_list);
-			}
-		}
-
-		/* Do we need to free the current update descriptor? */
-		if (free_update) {
-			/* Free update descriptor */
-			kfree(priv->cur_update->update_desc);
-
-			/* Add to free buffer list */
-			list_add_tail(&priv->cur_update->list,
-				 &priv->upd_buf_free_list);
-
-			/* Check to see if all updates have completed */
-			if (list_empty(&priv->upd_pending_list) &&
-				is_free_list_full(priv) &&
-				!epdc_luts_active) {
-
-				priv->updates_active = false;
-
-				if (priv->pwrdown_delay !=
-						FB_POWERDOWN_DISABLE) {
-					/*
-					 * Set variable to prevent overlapping
-					 * enable/disable requests
-					 */
-					priv->powering_down = true;
-
-					/* Schedule EPDC disable */
-					schedule_delayed_work(&priv->epdc_done_work,
-						msecs_to_jiffies(priv->pwrdown_delay));
-
-					/* Reset counter to reduce chance of overflow */
-					priv->order_cnt = 0;
-				}
-
-				if (priv->waiting_for_idle)
-					complete(&priv->updates_done);
-			}
-		}
-
-		/* Clear current update */
-		priv->cur_update = NULL;
-
-		/* Clear IRQ for working buffer */
-		epdc_working_buf_intr(priv, false);
-		epdc_clear_working_buf_irq(priv);
-	}
-
-	/* Schedule task to submit collision and pending update */
-	if (!priv->powering_down)
+		epdc_set_idle(priv);
+	} else if (!priv->cur_update) {
+		/* Schedule task to submit collision and pending update */
 		queue_work(priv->epdc_submit_workqueue,
-			&priv->epdc_submit_work);
+			   &priv->epdc_submit_work);
+	}
 
 	/* Release buffer queues */
 	mutex_unlock(&priv->queue_mutex);
@@ -1198,16 +1151,10 @@ int mxc_epdc_init_update(struct mxc_epdc *priv)
 	/* Initialize marker list */
 	INIT_LIST_HEAD(&priv->full_marker_list);
 
-	/* Initialize all LUTs to inactive */
-	priv->lut_update_order =
-		devm_kzalloc(priv->drm.dev, priv->num_luts * sizeof(u32 *), GFP_KERNEL);
-	if (!priv->lut_update_order)
-		return -ENOMEM;
-
-	for (i = 0; i < priv->num_luts; i++)
-		priv->lut_update_order[i] = 0;
-
 	INIT_DELAYED_WORK(&priv->epdc_done_work, epdc_done_work_func);
+	INIT_DELAYED_WORK(&priv->stall_work, epdc_stall_work_func);
+	init_waitqueue_head(&priv->idle_wq);
+	priv->idle = true;
 	priv->epdc_submit_workqueue = alloc_workqueue("EPDC Submit",
 					WQ_MEM_RECLAIM | WQ_HIGHPRI |
 					WQ_CPU_INTENSIVE | WQ_UNBOUND, 1);
@@ -1244,6 +1191,7 @@ int mxc_epdc_init_update(struct mxc_epdc *priv)
 void mxc_epdc_fini_update(struct mxc_epdc *priv)
 {
 	disable_irq(priv->epdc_irq);
+	cancel_delayed_work_sync(&priv->stall_work);
 	cancel_work_sync(&priv->epdc_intr_work);
 	cancel_work_sync(&priv->epdc_submit_work);
 	destroy_workqueue(priv->epdc_intr_workqueue);

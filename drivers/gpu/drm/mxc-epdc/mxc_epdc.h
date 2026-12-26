@@ -10,6 +10,7 @@
 #include <drm/drm_simple_kms_helper.h>
 #include <linux/ktime.h>
 #include <linux/thermal.h>
+#include <linux/wait.h>
 #include <linux/workqueue.h>
 #include "epdc_regs.h"
 
@@ -109,7 +110,6 @@ struct mxc_epdc {
 	bool v3p3_on;		/* stays on while the rails discharge */
 	ktime_t hv_off_time;
 	struct delayed_work v3p3_off_work;
-	bool updates_active;
 	int pwrdown_delay;
 
 	/* elements related to EPDC updates */
@@ -119,9 +119,16 @@ struct mxc_epdc {
 	bool in_init;
 	bool hw_ready;
 	bool hw_initializing;
-	bool waiting_for_idle;
+	bool suspended;
+	bool failed;		/* until the pipe is enabled again */
 
-	int order_cnt;
+	u8 *staging;		/* newest content; epdc_mem lags behind */
+	u64 next_seq;
+	u64 luts_busy;
+	bool idle;		/* for idle_wq, read without the mutex */
+	wait_queue_head_t idle_wq;
+	struct delayed_work stall_work;
+	unsigned long last_progress;
 	struct list_head upd_pending_list;
 	struct list_head upd_buf_queue;
 	struct list_head upd_buf_free_list;
@@ -130,18 +137,12 @@ struct mxc_epdc {
 	struct mutex queue_mutex;
 	int epdc_irq;
 	struct list_head full_marker_list;
-	u32 *lut_update_order;
 	u64 epdc_colliding_luts;
-	u64 luts_complete_wb;
-	struct completion updates_done;
 	struct delayed_work epdc_done_work;
 	struct workqueue_struct *epdc_submit_workqueue;
 	struct work_struct epdc_submit_work;
 	struct workqueue_struct *epdc_intr_workqueue;
 	struct work_struct epdc_intr_work;
-	bool waiting_for_wb;
-	bool waiting_for_lut;
-	struct completion update_res_free;
 };
 
 static inline u32 epdc_read(struct mxc_epdc *priv, u32 reg)
