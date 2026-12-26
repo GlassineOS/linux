@@ -230,20 +230,23 @@
 		compatible = "netronix,ntxec";
 		reg = <0x43>;
 		#pwm-cells = <2>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&pinctrl_ec>;
-		interrupts-extended = <&gpio5 11 IRQ_TYPE_EDGE_FALLING>;
-		system-power-controller;
+		/*
+		 * No system-power-controller: restarts have to go through the
+		 * SoC, or the bootloader does not see their reason.
+		 */
 	};
 
 	/*
-	 * Only for LDO8. No interrupt (the vendor's pin, gpio5 11, is claimed
-	 * by the ec node above) and no system-power-controller. Regulators
-	 * without a node keep what the bootloader set.
+	 * No system-power-controller. Regulators without a node keep what the
+	 * bootloader set.
 	 */
 	ricoh619: pmic@32 {
 		compatible = "ricoh,rc5t619";
 		reg = <0x32>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_ricoh_gpio>;
+		interrupt-parent = <&gpio5>;
+		interrupts = <11 IRQ_TYPE_LEVEL_LOW>;
 
 		regulators {
 			/* "ldo_1v8", the vendor enables it for the panel's I/O */
@@ -259,14 +262,17 @@
 };
 
 &epdc {
-	pinctrl-names = "default";
+	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&pinctrl_epdc0>;
+	pinctrl-1 = <&pinctrl_epdc0_sleep>;
 	/* pd_disp gates the EPDC clocks; without a user it is switched off */
 	power-domains = <&pd_disp>;
 	V3P3-supply = <&v3p3_reg>;
 	VCOM-supply = <&vcom_reg>;
 	DISPLAY-supply = <&vposneg_reg>;
 	epd-thermal-zone = "epd-thermal";
+	width-mm = <122>;
+	height-mm = <91>;
 
 	vscan-holdoff = <4>;
 	sdoed-width = <10>;
@@ -391,7 +397,7 @@
 		>;
 	};
 
-	pinctrl_ec: ecgrp {
+	pinctrl_ricoh_gpio: ricoh-gpiogrp {
 		fsl,pins = <
 			MX6SL_PAD_SD1_DAT0__GPIO5_IO11  0x17000
 		>;
@@ -433,6 +439,39 @@
 			MX6SL_PAD_EPDC_GDOE__EPDC_GDOE	0x4100b1
 			MX6SL_PAD_EPDC_GDRL__EPDC_GDRL	0x4100b1
 			MX6SL_PAD_EPDC_GDSP__EPDC_GDSP	0x4100b1
+		>;
+	};
+
+	/* inputs with a 100 kOhm pull-down: no signal into a panel without power */
+	pinctrl_epdc0_sleep: epdcsleepgrp0 {
+		fsl,pins = <
+			MX6SL_PAD_EPDC_D0__GPIO1_IO07	0x3030
+			MX6SL_PAD_EPDC_D1__GPIO1_IO08	0x3030
+			MX6SL_PAD_EPDC_D2__GPIO1_IO09	0x3030
+			MX6SL_PAD_EPDC_D3__GPIO1_IO10	0x3030
+			MX6SL_PAD_EPDC_D4__GPIO1_IO11	0x3030
+			MX6SL_PAD_EPDC_D5__GPIO1_IO12	0x3030
+			MX6SL_PAD_EPDC_D6__GPIO1_IO13	0x3030
+			MX6SL_PAD_EPDC_D7__GPIO1_IO14	0x3030
+			MX6SL_PAD_EPDC_D8__GPIO1_IO15	0x3030
+			MX6SL_PAD_EPDC_D9__GPIO1_IO16	0x3030
+			MX6SL_PAD_EPDC_D10__GPIO1_IO17	0x3030
+			MX6SL_PAD_EPDC_D11__GPIO1_IO18	0x3030
+			MX6SL_PAD_EPDC_D12__GPIO1_IO19	0x3030
+			MX6SL_PAD_EPDC_D13__GPIO1_IO20	0x3030
+			MX6SL_PAD_EPDC_D14__GPIO1_IO21	0x3030
+			MX6SL_PAD_EPDC_D15__GPIO1_IO22	0x3030
+			MX6SL_PAD_EPDC_SDCLK__GPIO1_IO23	0x3030
+			MX6SL_PAD_EPDC_SDLE__GPIO1_IO24	0x3030
+			MX6SL_PAD_EPDC_SDOE__GPIO1_IO25	0x3030
+			MX6SL_PAD_EPDC_SDSHR__GPIO1_IO26	0x3030
+			MX6SL_PAD_EPDC_SDCE0__GPIO1_IO27	0x3030
+			MX6SL_PAD_EPDC_SDCE1__GPIO1_IO28	0x3030
+			MX6SL_PAD_EPDC_BDR0__GPIO2_IO05	0x3030
+			MX6SL_PAD_EPDC_GDCLK__GPIO1_IO31	0x3030
+			MX6SL_PAD_EPDC_GDOE__GPIO2_IO00	0x3030
+			MX6SL_PAD_EPDC_GDRL__GPIO2_IO01	0x3030
+			MX6SL_PAD_EPDC_GDSP__GPIO2_IO02	0x3030
 		>;
 	};
 

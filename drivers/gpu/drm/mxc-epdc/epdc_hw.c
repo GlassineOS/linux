@@ -145,6 +145,7 @@ int mxc_epdc_powerup(struct mxc_epdc *priv)
 	}
 
 	pm_runtime_get_sync(priv->drm.dev);
+	pinctrl_pm_select_default_state(priv->drm.dev);
 
 	/* Enable clocks to EPDC */
 	clk_prepare_enable(priv->epdc_clk_axi);
@@ -175,6 +176,7 @@ err_clocks:
 	clk_disable_unprepare(priv->epdc_clk_pix);
 	clk_disable_unprepare(priv->epdc_clk_axi);
 	pm_runtime_put_sync_suspend(priv->drm.dev);
+	pinctrl_pm_select_sleep_state(priv->drm.dev);
 err_v3p3:
 	epdc_v3p3_off_later(priv);
 out:
@@ -204,6 +206,9 @@ static void __mxc_epdc_powerdown(struct mxc_epdc *priv)
 	clk_disable_unprepare(priv->epdc_clk_axi);
 
 	pm_runtime_put_sync_suspend(priv->drm.dev);
+
+	/* no signal may reach the panel once its supplies are off */
+	pinctrl_pm_select_sleep_state(priv->drm.dev);
 
 	priv->powered = false;
 	priv->powering_down = false;

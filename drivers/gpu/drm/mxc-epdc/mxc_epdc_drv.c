@@ -95,6 +95,10 @@ static int mxc_epdc_get_modes(struct drm_connector *connector)
 
 	drm_display_mode_from_videomode(&vm, mode);
 	mode->type |= DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
+	mode->width_mm = priv->width_mm;
+	mode->height_mm = priv->height_mm;
+	connector->display_info.width_mm = priv->width_mm;
+	connector->display_info.height_mm = priv->height_mm;
 	drm_mode_probed_add(connector, mode);
 
 	return 1;
@@ -181,6 +185,10 @@ int mxc_epdc_output(struct drm_device *drm)
 	ret = of_get_display_timing(drm->dev->of_node, "timing", &priv->timing);
 	if (ret)
 		return ret;
+
+	/* 0, unknown, without them */
+	of_property_read_u32(drm->dev->of_node, "width-mm", &priv->width_mm);
+	of_property_read_u32(drm->dev->of_node, "height-mm", &priv->height_mm);
 
 	return 0;
 }

@@ -78,6 +78,12 @@ properties:
   timing:
     $ref: /display/panel/panel-timing.yaml#
 
+  width-mm:
+    description: width of the panel's active area
+
+  height-mm:
+    description: height of the panel's active area
+
   DISPLAY-supply:
     description:
       A couple of +/- voltages automatically powered on in a defintive order

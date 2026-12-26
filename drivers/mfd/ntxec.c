@@ -179,6 +179,11 @@ static int ntxec_probe(struct i2c_client *client)
 		subdevs = ntxec_subdev;
 		n_subdevs = ARRAY_SIZE(ntxec_subdev);
 		break;
+	case NTXEC_VERSION_TOLINO_VISION3HD:
+		/* the board's clock is the PMIC's */
+		subdevs = ntxec_subdev_pwm;
+		n_subdevs = ARRAY_SIZE(ntxec_subdev_pwm);
+		break;
 	case NTXEC_VERSION_TOLINO_SHINE2:
 		subdevs = ntxec_subdev_pwm;
 		n_subdevs = ARRAY_SIZE(ntxec_subdev_pwm);
