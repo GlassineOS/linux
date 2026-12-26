@@ -32,6 +32,7 @@
 #include <drm/drm_probe_helper.h>
 #include "mxc_epdc.h"
 #include "epdc_hw.h"
+#include "epdc_ioctl.h"
 #include "epdc_update.h"
 #include "epdc_waveform.h"
 
@@ -304,6 +305,8 @@ static const uint32_t mxc_epdc_formats[] = {
 static struct drm_driver mxc_epdc_driver = {
 	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
 	.fops = &fops,
+	.ioctls = mxc_epdc_ioctls,
+	.num_ioctls = MXC_EPDC_NUM_IOCTLS,
 	.dumb_create	    = drm_gem_dma_dumb_create,
 	.gem_prime_import_sg_table = drm_gem_dma_prime_import_sg_table,
 	DRM_FBDEV_TTM_DRIVER_OPS,
@@ -397,7 +400,8 @@ static void mxc_epdc_remove(struct platform_device *pdev)
 {
 	struct mxc_epdc *priv = platform_get_drvdata(pdev);
 
-	drm_dev_unregister(&priv->drm);
+	/* ioctls of files which stay open fail from now on */
+	drm_dev_unplug(&priv->drm);
 	drm_kms_helper_poll_fini(&priv->drm);
 	/* runs pipe disable */
 	drm_atomic_helper_shutdown(&priv->drm);

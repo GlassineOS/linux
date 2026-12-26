@@ -33,6 +33,7 @@ struct update_desc_list {
 	struct list_head list;
 	struct mxcfb_update_data upd_data;/* Update parameters */
 	u64 seq;		/* age, the oldest pending update goes first */
+	u64 reqs;		/* submits whose pixels this carries */
 };
 
 /* This structure represents a list node containing both
@@ -342,9 +343,49 @@ static bool epdc_same_modes(const struct update_desc_list *a,
 	       a->upd_data.update_mode == b->upd_data.update_mode;
 }
 
-static void epdc_merge(struct mxc_epdc *priv, struct update_desc_list *into,
-		       const struct update_desc_list *from)
+static void epdc_flag_reqs(struct mxc_epdc *priv, u64 reqs, u32 flag)
 {
+	int i;
+
+	for (i = 0; i < EPDC_MAX_REQS; i++)
+		if (reqs & BIT_ULL(i))
+			priv->reqs[i].event->done.flags |= flag;
+}
+
+/*
+ * Tell the submits of "from" what happens to them. "newest" is the rectangle of
+ * the submit which is being queued, or NULL.
+ */
+static void epdc_flag_merged(struct mxc_epdc *priv, u64 reqs,
+			     const struct drm_rect *newest)
+{
+	const struct drm_rect *r;
+	int i;
+
+	for (i = 0; i < EPDC_MAX_REQS; i++) {
+		if (!(reqs & BIT_ULL(i)))
+			continue;
+		r = &priv->reqs[i].rect;
+		if (newest && r->x1 >= newest->x1 && r->y1 >= newest->y1 &&
+		    r->x2 <= newest->x2 && r->y2 <= newest->y2)
+			epdc_flag_reqs(priv, BIT_ULL(i),
+				       DRM_MXC_EPDC_DONE_REPLACED);
+		else
+			epdc_flag_reqs(priv, BIT_ULL(i),
+				       DRM_MXC_EPDC_DONE_MERGED);
+	}
+}
+
+static void epdc_merge(struct mxc_epdc *priv, struct update_desc_list *into,
+		       const struct update_desc_list *from,
+		       const struct drm_rect *newest)
+{
+	epdc_flag_merged(priv, from->reqs, newest);
+	/* at submit time both sides only share an update */
+	if (!newest)
+		epdc_flag_reqs(priv, into->reqs, DRM_MXC_EPDC_DONE_MERGED);
+	into->reqs |= from->reqs;
+
 	epdc_rect_union(&into->upd_data.update_region,
 			&from->upd_data.update_region);
 	into->upd_data.waveform_mode =
@@ -391,13 +432,16 @@ static bool epdc_may_join(struct mxc_epdc *priv,
 /*
  * Take every waiting update which overlaps "target" into it, and with "join"
  * also those which can be started now and only touch it. "target" may be on
- * the pending list, but not on the collision list.
+ * the pending list, but not on the collision list. "newest" as for
+ * epdc_merge(). Returns how many were taken.
  */
-static void epdc_coalesce(struct mxc_epdc *priv,
-			  struct update_desc_list *target, bool join)
+static int epdc_coalesce(struct mxc_epdc *priv,
+			 struct update_desc_list *target, bool join,
+			 const struct drm_rect *newest)
 {
 	struct update_desc_list *desc;
 	struct update_data_list *data;
+	int taken = 0;
 
 again:
 	list_for_each_entry(desc, &priv->upd_pending_list, list) {
@@ -406,9 +450,10 @@ again:
 		if (epdc_rects_overlap(&target->upd_data.update_region,
 				       &desc->upd_data.update_region) ||
 		    (join && epdc_may_join(priv, target, desc))) {
-			epdc_merge(priv, target, desc);
+			epdc_merge(priv, target, desc, newest);
 			list_del(&desc->list);
 			kfree(desc);
+			taken++;
 			goto again;
 		}
 	}
@@ -419,13 +464,51 @@ again:
 				       &desc->upd_data.update_region) ||
 		    (join && !data->collision_mask &&
 		     epdc_may_join(priv, target, desc))) {
-			epdc_merge(priv, target, desc);
+			epdc_merge(priv, target, desc, newest);
 			kfree(desc);
 			data->update_desc = NULL;
 			list_move_tail(&data->list, &priv->upd_buf_free_list);
+			taken++;
 			goto again;
 		}
 	}
+
+	return taken;
+}
+
+/*
+ * Send the event of every submit which nothing carries any more. queue_mutex
+ * held.
+ */
+static void epdc_complete_reqs(struct mxc_epdc *priv, int status)
+{
+	struct update_desc_list *desc;
+	struct update_data_list *data;
+	struct epdc_event *event;
+	u64 carried = 0, done;
+	int i;
+
+	for (i = 0; i < EPDC_MAX_LUTS; i++)
+		carried |= priv->lut_reqs[i];
+	list_for_each_entry(desc, &priv->upd_pending_list, list)
+		carried |= desc->reqs;
+	list_for_each_entry(data, &priv->upd_buf_collision_list, list)
+		carried |= data->update_desc->reqs;
+	if (priv->cur_update)
+		carried |= priv->cur_update->update_desc->reqs;
+
+	done = priv->reqs_used & ~carried;
+	for (i = 0; i < EPDC_MAX_REQS; i++) {
+		if (!(done & BIT_ULL(i)))
+			continue;
+		event = priv->reqs[i].event;
+		priv->reqs[i].event = NULL;
+		event->done.status = status;
+		event->done.timestamp_ns = ktime_get_ns();
+		/* frees it, at once if the file has been closed */
+		drm_send_event(&priv->drm, &event->base);
+	}
+	priv->reqs_used &= ~done;
 }
 
 /* queue_mutex held */
@@ -483,7 +566,9 @@ static void epdc_abort(struct mxc_epdc *priv, int status)
 		epdc_clear_lut_complete_irq(priv, i);
 	}
 	priv->luts_busy = 0;
+	memset(priv->lut_reqs, 0, sizeof(priv->lut_reqs));
 
+	epdc_complete_reqs(priv, status);
 	epdc_set_idle(priv);
 }
 
@@ -715,7 +800,7 @@ static int epdc_choose_next_lut(struct mxc_epdc *priv, int *next_lut)
 
 
 
-static int epdc_num_concurrent(struct mxc_epdc *priv)
+int mxc_epdc_max_running(struct mxc_epdc *priv)
 {
 	/* 16 LUTs with 5 bit waveforms */
 	if (priv->rev < 20 ||
@@ -742,7 +827,7 @@ static void epdc_submit_work_func(struct work_struct *work)
 	struct update_data_list *upd_data_list;
 	struct update_desc_list *desc, *oldest = NULL;
 	struct drm_rect *region;
-	int lut, y, ret;
+	int lut, y, i, ret;
 
 	/* Protect access to buffer queues and to update HW */
 	mutex_lock(&priv->queue_mutex);
@@ -770,7 +855,7 @@ static void epdc_submit_work_func(struct work_struct *work)
 	if (!epdc_any_luts_available(priv))
 		goto out;
 	epdc_choose_next_lut(priv, &lut);
-	if (lut == INVALID_LUT || lut >= epdc_num_concurrent(priv))
+	if (lut == INVALID_LUT || lut >= mxc_epdc_max_running(priv))
 		goto out;
 
 	if (upd_data_list) {
@@ -786,7 +871,7 @@ static void epdc_submit_work_func(struct work_struct *work)
 		upd_data_list->update_desc = oldest;
 	}
 	desc = upd_data_list->update_desc;
-	epdc_coalesce(priv, desc, true);
+	epdc_coalesce(priv, desc, true, NULL);
 	upd_data_list->lut_num = lut;
 	region = &desc->upd_data.update_region;
 
@@ -800,6 +885,13 @@ static void epdc_submit_work_func(struct work_struct *work)
 
 	priv->cur_update = upd_data_list;
 	priv->luts_busy |= BIT_ULL(lut);
+	priv->lut_reqs[lut] = desc->reqs;
+	for (i = 0; i < EPDC_MAX_REQS; i++)
+		if (desc->reqs & BIT_ULL(i))
+			priv->reqs[i].event->done.waveform_mode =
+				desc->upd_data.waveform_mode;
+	if (desc->upd_data.update_mode == UPDATE_MODE_FULL)
+		epdc_flag_reqs(priv, desc->reqs, DRM_MXC_EPDC_DONE_FULL);
 	priv->last_progress = jiffies;
 
 	epdc_lut_complete_intr(priv, lut, true);
@@ -895,12 +987,52 @@ int mxc_epdc_draw_mode0(struct mxc_epdc *priv)
 }
 
 
-/* queue one update; the content of "clip" is copied before this returns */
-static int epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
-			     int pitch, void *vaddr)
+/* queue_mutex held; the event is reserved now, so that sending cannot fail */
+static int epdc_alloc_req(struct mxc_epdc *priv, const struct drm_rect *rect,
+			  u32 waveform_mode, struct drm_file *file, u64 cookie,
+			  u64 *bit)
+{
+	struct epdc_event *event;
+	int slot;
+
+	if (priv->reqs_used == GENMASK_ULL(EPDC_MAX_REQS - 1, 0))
+		return -EBUSY;
+	slot = __ffs64(~priv->reqs_used);
+
+	event = kzalloc_obj(*event);
+	if (!event)
+		return -ENOMEM;
+	event->done.base.type = DRM_MXC_EPDC_EVENT_UPDATE_DONE;
+	event->done.base.length = sizeof(event->done);
+	event->done.cookie = cookie;
+	event->done.waveform_mode = waveform_mode;
+
+	/* no room: the file has not read its events */
+	if (drm_event_reserve_init(&priv->drm, file, &event->base,
+				   &event->done.base)) {
+		kfree(event);
+		return -EBUSY;
+	}
+
+	priv->reqs[slot].event = event;
+	priv->reqs[slot].rect = *rect;
+	priv->reqs_used |= BIT_ULL(slot);
+	*bit = BIT_ULL(slot);
+
+	return 0;
+}
+
+/*
+ * Queue one update; the content of "clip" is copied before this returns. With
+ * "file", it gets an event if and only if this returns 0.
+ */
+int mxc_epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
+			  int pitch, void *vaddr, u32 waveform_mode,
+			  u32 update_mode, struct drm_file *file, u64 cookie)
 {
 	struct update_desc_list *upd_desc;
 	struct drm_rect area = *clip;
+	u64 bit = 0;
 	int ret = 0;
 
 	mutex_lock(&priv->queue_mutex);
@@ -914,13 +1046,28 @@ static int epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
 		goto out;
 	}
 
+	/* the enabled mode may be smaller than the panel */
+	if (clip->x1 < 0 || clip->y1 < 0 || clip->x2 > priv->epdc_mem_width ||
+	    clip->y2 > priv->epdc_mem_height) {
+		ret = -EINVAL;
+		goto out;
+	}
+
 	upd_desc = kzalloc(sizeof(*upd_desc), GFP_KERNEL);
 	if (!upd_desc) {
 		ret = -ENOMEM;
 		goto out;
 	}
+	if (file) {
+		ret = epdc_alloc_req(priv, clip, waveform_mode, file, cookie,
+				     &bit);
+		if (ret) {
+			kfree(upd_desc);
+			goto out;
+		}
+	}
 
-	if ((priv->rev < 30) || (priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P4N))
+	if (priv->rev < 30 || priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P4N)
 		epdc_from_rgb_clear_lower_nibble(&area, vaddr, pitch,
 						 priv->staging,
 						 priv->epdc_mem_width);
@@ -929,17 +1076,19 @@ static int epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
 				    priv->epdc_mem_width);
 
 	upd_desc->upd_data.update_region = *clip;
-	upd_desc->upd_data.waveform_mode = WAVEFORM_MODE_AUTO;
+	upd_desc->upd_data.waveform_mode = waveform_mode;
 	upd_desc->upd_data.temp = TEMP_USE_AMBIENT;
-	upd_desc->upd_data.update_mode = UPDATE_MODE_PARTIAL;
+	upd_desc->upd_data.update_mode = update_mode;
 	upd_desc->seq = priv->next_seq++;
+	upd_desc->reqs = bit;
 
 	/* the stall timer starts with the first update after a rest */
 	if (epdc_is_idle(priv))
 		priv->last_progress = jiffies;
 
 	/* newer content replaces what waits below it */
-	epdc_coalesce(priv, upd_desc, false);
+	if (epdc_coalesce(priv, upd_desc, false, clip))
+		epdc_flag_reqs(priv, bit, DRM_MXC_EPDC_DONE_MERGED);
 	list_add_tail(&upd_desc->list, &priv->upd_pending_list);
 	WRITE_ONCE(priv->idle, false);
 	schedule_delayed_work(&priv->stall_work,
@@ -958,7 +1107,9 @@ out:
 int mxc_epdc_send_single_update(struct drm_rect *clip, int pitch, void *vaddr,
 				struct mxc_epdc *priv)
 {
-	return epdc_queue_update(priv, clip, pitch, vaddr);
+	return mxc_epdc_queue_update(priv, clip, pitch, vaddr,
+				     WAVEFORM_MODE_AUTO, UPDATE_MODE_PARTIAL,
+				     NULL, 0);
 }
 
 static void epdc_intr_work_func(struct work_struct *work)
@@ -1009,6 +1160,7 @@ static void epdc_intr_work_func(struct work_struct *work)
 		epdc_clear_lut_complete_irq(priv, i);
 
 		priv->luts_busy &= ~BIT_ULL(i);
+		priv->lut_reqs[i] = 0;
 		priv->last_progress = jiffies;
 	}
 
@@ -1032,6 +1184,7 @@ static void epdc_intr_work_func(struct work_struct *work)
 		epdc_lut_complete_intr(priv, lut, false);
 		epdc_clear_lut_complete_irq(priv, lut);
 		priv->luts_busy &= ~BIT_ULL(lut);
+		priv->lut_reqs[lut] = 0;
 	}
 
 	if (epdc_collision) {
@@ -1091,6 +1244,7 @@ static void epdc_intr_work_func(struct work_struct *work)
 	epdc_clear_working_buf_irq(priv);
 
 out:
+	epdc_complete_reqs(priv, 0);
 	if (epdc_is_idle(priv)) {
 		cancel_delayed_work(&priv->stall_work);
 		if (priv->powered && priv->pwrdown_delay != FB_POWERDOWN_DISABLE) {

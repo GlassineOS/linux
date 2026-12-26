@@ -7,6 +7,8 @@
 
 #include <drm/drm_drv.h>
 #include <drm/drm_connector.h>
+#include <drm/drm_file.h>
+#include <drm/mxc_epdc_drm.h>
 #include <drm/drm_simple_kms_helper.h>
 #include <linux/ktime.h>
 #include <linux/thermal.h>
@@ -68,6 +70,22 @@ struct imx_epdc_fb_mode {
 	u32 num_ce;
 };
 
+/* submits which may wait for their event at once; a bit of a u64 each */
+#define EPDC_MAX_REQS		64
+#define EPDC_MAX_LUTS		64
+
+/* drm_send_event() frees it: "base" must be first */
+struct epdc_event {
+	struct drm_pending_event base;
+	struct drm_mxc_epdc_event_done done;
+};
+
+/* one submit which has not had its event yet */
+struct epdc_req {
+	struct epdc_event *event;
+	struct drm_rect rect;
+};
+
 struct clk;
 struct regulator;
 struct mxc_epdc {
@@ -125,6 +143,14 @@ struct mxc_epdc {
 	u8 *staging;		/* newest content; epdc_mem lags behind */
 	u64 next_seq;
 	u64 luts_busy;
+	/*
+	 * A request is done when its bit is on no queued update and on no
+	 * running LUT.
+	 */
+	struct epdc_req reqs[EPDC_MAX_REQS];
+	u64 reqs_used;
+	u64 lut_reqs[EPDC_MAX_LUTS];
+	int num_waveform_modes;
 	bool idle;		/* for idle_wq, read without the mutex */
 	wait_queue_head_t idle_wq;
 	struct delayed_work stall_work;

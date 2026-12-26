@@ -143,6 +143,11 @@ int mxc_epdc_prepare_waveform(struct mxc_epdc *priv,
 
 	wv_file = (struct mxcfb_waveform_data_file *)data;
 
+	/* like trc, the header holds the last number, not the count */
+	priv->num_waveform_modes = wv_file->wdh.mc + 1;
+	dev_info(priv->drm.dev, "waveform file has %d modes\n",
+		 priv->num_waveform_modes);
+
 	/* Get size and allocate temperature range table */
 	priv->trt_entries = wv_file->wdh.trc + 1;
 	priv->temp_range_bounds = devm_kzalloc(priv->drm.dev, priv->trt_entries, GFP_KERNEL);
