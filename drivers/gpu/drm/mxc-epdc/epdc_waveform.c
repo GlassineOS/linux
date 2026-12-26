@@ -77,9 +77,10 @@ int mxc_epdc_fb_get_temp_index(struct mxc_epdc *priv, int temp)
 	if (temp == TEMP_USE_AMBIENT) {
 		if (priv->thermal) {
 			if (thermal_zone_get_temp(priv->thermal, &temp)) {
+				/* not index 0, the coldest waveform */
 				dev_err(priv->drm.dev,
 					"reading temperature failed");
-				return DEFAULT_TEMP_INDEX;
+				temp = DEFAULT_TEMP * 1000;
 			}
 			temp /= 1000;
 		} else

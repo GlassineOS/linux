@@ -115,6 +115,12 @@ void mxc_epdc_powerdown(struct mxc_epdc *priv)
 
 	pm_runtime_put_sync_suspend(priv->drm.dev);
 
+	/*
+	 * let the high voltage rails discharge before the panel's
+	 * 3.3 V goes off. The vendor kernel waits 400 jiffies (4 s).
+	 */
+	msleep(4000);
+
 	/* turn off the V3p3 */
 	regulator_disable(priv->v3p3_regulator);
 
