@@ -1,0 +1,30 @@
+GlassineOS kernel for i.MX6 SoloLite e-readers
+==============================================
+
+This branch is the kernel for GlassineOS (https://github.com/GlassineOS) on
+e-readers with NXP's i.MX6SL. It is Andreas Kemnade's kernel tree for e-readers
+(https://github.com/akemnade/linux, commit 8c68d420f2a3, Linux 7.1), which
+carries the drivers for the display controller and the panel's power chip, plus
+the patches, the device tree and the configuration below. The configuration
+starts from the one postmarketOS uses for this kernel.
+
+Devices:
+  Tolino Vision 3 HD (mainboard 60Q52)   nxp/imx/imx6sl-tolino-vision3hd.dtb
+
+Status: started from memory on one device, where it drew a test picture.
+Untested: suspend, Wi-Fi, touch input, charging. Known not to work: the
+frontlight and Home button (the embedded controller's firmware version is not
+known to its driver) and CPU frequency scaling.
+
+The screen is off in the device tree. A panel needs its own VCOM voltage, which
+differs from unit to unit, and a wrong one can damage it. The tools in
+https://github.com/GlassineOS/bootstrap-tolino-vision3hd read the unit's value
+and set it in the built device tree. Don't copy a value from another device.
+
+Build (32-bit ARM cross compiler):
+
+  make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- O=out glassine_imx6sl_defconfig
+  make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- O=out zImage nxp/imx/imx6sl-tolino-vision3hd.dtb modules
+
+Commits made with AI assistance carry a trailer naming the model. They are not
+submitted upstream; see the GlassineOS contribution policy.
