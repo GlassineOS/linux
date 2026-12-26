@@ -5,6 +5,7 @@
 
 #include <linux/cleanup.h>
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
@@ -183,10 +184,20 @@ static int tps65185_vposneg_enable(struct regulator_dev *rdev)
 	wait_for_completion_timeout(&data->pgood_completion,
 				    msecs_to_jiffies(PGOOD_TIMEOUT_MSECS));
 	dev_dbg(data->dev, "turned on");
-	if (gpiod_get_value_cansleep(data->pgood_gpio) != 1)
+	if (gpiod_get_value_cansleep(data->pgood_gpio) != 1) {
+		/* do not leave PWRUP asserted after a failed power up */
+		if (data->pwrup_gpio)
+			gpiod_set_value_cansleep(data->pwrup_gpio, 0);
+		dev_err(data->dev, "no power good, PWRUP released\n");
 		return -ETIMEDOUT;
+	}
 
-	return 0;
+	/* as the vendor kernel does, wait 5 ms and set VCOM_EN */
+	msleep(5);
+	ret = regmap_update_bits(data->regmap, TPS65185_REG_ENABLE, BIT(4), BIT(4));
+	dev_info(data->dev, "rails up, VCOM_EN set (%d)\n", ret);
+
+	return ret;
 }
 
 static int tps65185_vposneg_disable(struct regulator_dev *rdev)
@@ -316,6 +327,10 @@ static irqreturn_t tps65185_irq_thread(int irq, void *dev_id)
 		complete(&data->tmst_completion);
 
 	dev_dbg(data->dev, "irq status %02x %02x\n", int_status_1, int_status_2);
+	/* show faults (everything but acquisition/temperature done) */
+	if (int_status_1 || (int_status_2 & ~BIT(0)))
+		dev_info_ratelimited(data->dev, "INT1=%02x INT2=%02x\n",
+				     int_status_1, int_status_2);
 
 	if (int_status_1 || int_status_2)
 		return IRQ_HANDLED;
@@ -400,6 +415,21 @@ static int tps65185_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(&client->dev, ret,
 				     "failed to enable temp irq\n");
+
+	/*
+	 * log what VCOM the chip holds after power up, before the
+	 * regulator core applies the device tree value. Read only.
+	 */
+	{
+		unsigned int v1, v2;
+
+		if (regmap_read(data->regmap, TPS65185_REG_VCOM1, &v1) ||
+		    regmap_read(data->regmap, TPS65185_REG_VCOM2, &v2))
+			return dev_err_probe(&client->dev, -EIO,
+					     "cannot read VCOM\n");
+		dev_info(&client->dev, "chip VCOM before setup: %u mV (VCOM2=%02x)\n",
+			 (v1 | (v2 & 1) << 8) * 10, v2);
+	}
 
 	config.driver_data = data;
 	config.dev = &client->dev;
