@@ -98,6 +98,8 @@ struct mxc_epdc {
 	struct drm_simple_display_pipe pipe;
 	struct drm_connector connector;
 	struct display_timing timing;
+	u32 width_mm;
+	u32 height_mm;
 	struct imx_epdc_fb_mode imx_mode;
 	void __iomem *iobase;
 #if IS_ENABLED(CONFIG_DRM_MXC_EPDC_KUNIT_TEST)

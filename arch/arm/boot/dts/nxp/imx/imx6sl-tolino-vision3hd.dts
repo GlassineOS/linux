@@ -271,6 +271,8 @@
 	VCOM-supply = <&vcom_reg>;
 	DISPLAY-supply = <&vposneg_reg>;
 	epd-thermal-zone = "epd-thermal";
+	width-mm = <122>;
+	height-mm = <91>;
 
 	vscan-holdoff = <4>;
 	sdoed-width = <10>;
