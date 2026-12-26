@@ -1270,11 +1270,10 @@ out:
 }
 
 
-int mxc_epdc_init_update(struct mxc_epdc *priv)
+/* everything of the queue which needs no interrupt; the tests use it too */
+static int mxc_epdc_init_queue(struct mxc_epdc *priv)
 {
 	struct update_data_list *upd_list;
-	int ret;
-	int irq;
 	int i;
 	/*
 	 * Initialize lists for pending updates,
@@ -1320,6 +1319,18 @@ int mxc_epdc_init_update(struct mxc_epdc *priv)
 
 	mutex_init(&priv->queue_mutex);
 
+	return 0;
+}
+
+int mxc_epdc_init_update(struct mxc_epdc *priv)
+{
+	int ret;
+	int irq;
+
+	ret = mxc_epdc_init_queue(priv);
+	if (ret)
+		return ret;
+
 	/* Retrieve EPDC IRQ num */
 	irq = platform_get_irq(to_platform_device(priv->drm.dev), 0);
 	if (irq < 0) {
@@ -1342,12 +1353,21 @@ int mxc_epdc_init_update(struct mxc_epdc *priv)
 }
 
 /* after the last pipe disable, nothing can queue updates any more */
-void mxc_epdc_fini_update(struct mxc_epdc *priv)
+static void mxc_epdc_fini_queue(struct mxc_epdc *priv)
 {
-	disable_irq(priv->epdc_irq);
 	cancel_delayed_work_sync(&priv->stall_work);
 	cancel_work_sync(&priv->epdc_intr_work);
 	cancel_work_sync(&priv->epdc_submit_work);
 	destroy_workqueue(priv->epdc_intr_workqueue);
 	destroy_workqueue(priv->epdc_submit_workqueue);
 }
+
+void mxc_epdc_fini_update(struct mxc_epdc *priv)
+{
+	disable_irq(priv->epdc_irq);
+	mxc_epdc_fini_queue(priv);
+}
+
+#if IS_ENABLED(CONFIG_DRM_MXC_EPDC_KUNIT_TEST)
+#include "epdc_kunit.c"
+#endif

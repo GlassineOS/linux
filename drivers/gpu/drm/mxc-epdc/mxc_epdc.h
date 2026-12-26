@@ -95,6 +95,9 @@ struct mxc_epdc {
 	struct display_timing timing;
 	struct imx_epdc_fb_mode imx_mode;
 	void __iomem *iobase;
+#if IS_ENABLED(CONFIG_DRM_MXC_EPDC_KUNIT_TEST)
+	u32 *fake_regs;		/* memory instead of the controller */
+#endif
 	struct clk *epdc_clk_axi;
 	struct clk *epdc_clk_pix;
 	struct regulator *display_regulator;
@@ -173,11 +176,21 @@ struct mxc_epdc {
 
 static inline u32 epdc_read(struct mxc_epdc *priv, u32 reg)
 {
+#if IS_ENABLED(CONFIG_DRM_MXC_EPDC_KUNIT_TEST)
+	if (priv->fake_regs)
+		return priv->fake_regs[reg / 4];
+#endif
 	return readl(priv->iobase + reg);
 }
 
 static inline void epdc_write(struct mxc_epdc *priv, u32 reg, u32 data)
 {
+#if IS_ENABLED(CONFIG_DRM_MXC_EPDC_KUNIT_TEST)
+	if (priv->fake_regs) {
+		priv->fake_regs[reg / 4] = data;
+		return;
+	}
+#endif
 	writel(data, priv->iobase + reg);
 }
 
