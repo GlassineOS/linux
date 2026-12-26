@@ -195,9 +195,23 @@ static int tps65185_vposneg_enable(struct regulator_dev *rdev)
 	/* as the vendor kernel does, wait 5 ms and set VCOM_EN */
 	msleep(5);
 	ret = regmap_update_bits(data->regmap, TPS65185_REG_ENABLE, BIT(4), BIT(4));
-	dev_info(data->dev, "rails up, VCOM_EN set (%d)\n", ret);
+	if (ret) {
+		/*
+		 * The regulator core takes the rails for off after this and
+		 * will never disable them, so do it here.
+		 */
+		if (data->pwrup_gpio)
+			gpiod_set_value_cansleep(data->pwrup_gpio, 0);
+		else
+			regmap_update_bits(data->regmap, TPS65185_REG_ENABLE,
+					   TPS65185_ENABLE_STANDBY,
+					   TPS65185_ENABLE_STANDBY);
+		dev_err(data->dev, "cannot set VCOM_EN, PWRUP released: %d\n", ret);
+		return ret;
+	}
+	dev_info(data->dev, "rails up, VCOM_EN set\n");
 
-	return ret;
+	return 0;
 }
 
 static int tps65185_vposneg_disable(struct regulator_dev *rdev)
