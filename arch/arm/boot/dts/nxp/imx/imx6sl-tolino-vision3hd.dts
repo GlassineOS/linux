@@ -159,11 +159,11 @@
 		 * The chip counts from the top left corner of the device held
 		 * upright, x along the short side, but reports the two sizes
 		 * the other way round. The panel's own picture is landscape,
-		 * its left edge at the bottom.
+		 * its left edge at the top.
 		 */
 		touchscreen-size-x = <1436>;
 		touchscreen-size-y = <1920>;
-		touchscreen-inverted-y;
+		touchscreen-inverted-x;
 		touchscreen-swapped-x-y;
 	};
 
