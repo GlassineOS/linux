@@ -358,6 +358,7 @@ static int mxc_epdc_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, priv);
 
+	priv->pwrdown_delay = EPDC_POWERDOWN_DELAY_MS;
 	ret = mxc_epdc_init_hw(priv);
 	if (ret)
 		return ret;

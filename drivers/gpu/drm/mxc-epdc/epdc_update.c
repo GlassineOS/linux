@@ -1254,8 +1254,12 @@ out:
 			 */
 			priv->powering_down = true;
 
-			/* Schedule task to disable EPDC HW until next update */
-			schedule_delayed_work(&priv->epdc_done_work,
+			/*
+			 * Schedule task to disable EPDC HW until next update.
+			 * One may still be pending from before the last power
+			 * up: start its time again.
+			 */
+			mod_delayed_work(system_wq, &priv->epdc_done_work,
 				msecs_to_jiffies(priv->pwrdown_delay));
 		}
 		epdc_set_idle(priv);

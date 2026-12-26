@@ -38,6 +38,11 @@
 #define TEMP_USE_AMBIENT			0x1000
 
 #define FB_POWERDOWN_DISABLE			-1
+/*
+ * ms the high voltage stays on after the last update, so that it does not go
+ * off and on between the updates of typing or scrolling
+ */
+#define EPDC_POWERDOWN_DELAY_MS			500
 
 struct mxcfb_update_data {
 	struct drm_rect update_region;
