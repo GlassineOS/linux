@@ -149,12 +149,22 @@
 	status = "okay";
 
 	touchscreen@15 {
-		compatible = "elan,ektf2132";
+		compatible = "elan,ektf2232";
 		reg = <0x15>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&pinctrl_ts>;
 		power-gpios = <&gpio5 13 GPIO_ACTIVE_HIGH>;
 		interrupts-extended = <&gpio5 6 IRQ_TYPE_EDGE_FALLING>;
+		/*
+		 * The chip counts from the top left corner of the device held
+		 * upright, x along the short side, but reports the two sizes
+		 * the other way round. The panel's own picture is landscape,
+		 * its left edge at the bottom.
+		 */
+		touchscreen-size-x = <1436>;
+		touchscreen-size-y = <1920>;
+		touchscreen-inverted-y;
+		touchscreen-swapped-x-y;
 	};
 
 	accelerometer@1d {
