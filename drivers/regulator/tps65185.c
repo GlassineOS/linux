@@ -40,6 +40,12 @@
 
 #define PGOOD_TIMEOUT_MSECS 200
 
+/* what the chip holds when nobody has stored the panel's value in it */
+#define TPS65185_VCOM_UNSET_MV 1250
+/* beyond these no panel's VCOM is plausible */
+#define TPS65185_VCOM_MIN_MV 500
+#define TPS65185_VCOM_MAX_MV 4000
+
 struct tps65185_data {
 	struct device *dev;
 	struct regmap *regmap;
@@ -50,6 +56,8 @@ struct tps65185_data {
 	struct completion pgood_completion;
 	int pgood_irq;
 	struct completion tmst_completion;
+	/* VCOM taken from the chip's own memory, in 10 mV; 0: not used */
+	unsigned int vcom_sel;
 };
 
 static const struct hwmon_channel_info *tps65185_info[] = {
@@ -106,6 +114,7 @@ static bool tps65185_volatile_reg(struct device *dev, unsigned int reg)
 	switch (reg) {
 	case TPS65185_REG_TMST_VALUE:
 	case TPS65185_REG_ENABLE:
+	case TPS65185_REG_VCOM1:
 	case TPS65185_REG_VCOM2:
 	case TPS65185_REG_INT1:
 	case TPS65185_REG_INT2:
@@ -164,10 +173,98 @@ static irqreturn_t pgood_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+static int tps65185_read_vcom(struct tps65185_data *data, unsigned int *sel)
+{
+	unsigned int v1, v2;
+	int ret;
+
+	ret = regmap_read(data->regmap, TPS65185_REG_VCOM1, &v1);
+	if (ret)
+		return ret;
+	ret = regmap_read(data->regmap, TPS65185_REG_VCOM2, &v2);
+	if (ret)
+		return ret;
+	*sel = v1 | (v2 & BIT(0)) << 8;
+
+	return 0;
+}
+
+static int tps65185_write_vcom(struct tps65185_data *data, unsigned int sel)
+{
+	unsigned int now;
+	int ret;
+
+	ret = regmap_update_bits(data->regmap, TPS65185_REG_VCOM2, BIT(0), sel >> 8);
+	if (ret)
+		return ret;
+	ret = regmap_write(data->regmap, TPS65185_REG_VCOM1, sel & 0xFF);
+	if (ret)
+		return ret;
+	ret = tps65185_read_vcom(data, &now);
+	if (ret)
+		return ret;
+
+	return now == sel ? 0 : -EIO;
+}
+
+/*
+ * The panel's maker value is stored in the chip, which loads it into the VCOM
+ * registers when it leaves sleep. A system that ran before may have changed the
+ * registers, so the chip is sent to sleep first: the board's offset must never
+ * be added twice.
+ */
+static int tps65185_vcom_from_chip(struct tps65185_data *data, u32 offset_uv)
+{
+	struct device *dev = data->dev;
+	unsigned int sel, mv;
+	int ret;
+
+	if (!data->wakeup_gpio)
+		return dev_err_probe(dev, -EINVAL,
+				     "VCOM from the chip needs wakeup-gpios\n");
+
+	if (data->pwrup_gpio)
+		gpiod_set_value_cansleep(data->pwrup_gpio, 0);
+	gpiod_set_value_cansleep(data->wakeup_gpio, 0);
+	msleep(100);
+	gpiod_set_value_cansleep(data->wakeup_gpio, 1);
+	msleep(50);
+
+	ret = tps65185_read_vcom(data, &sel);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot read VCOM\n");
+	if (sel * 10 == TPS65185_VCOM_UNSET_MV)
+		return dev_err_probe(dev, -ENODATA,
+				     "the chip holds no VCOM of its panel, the panel stays off\n");
+
+	mv = sel * 10 + offset_uv / 1000;
+	if (mv < TPS65185_VCOM_MIN_MV || mv > TPS65185_VCOM_MAX_MV)
+		return dev_err_probe(dev, -ERANGE,
+				     "the chip's VCOM is not plausible, the panel stays off\n");
+
+	ret = tps65185_write_vcom(data, mv / 10);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot set VCOM, the panel stays off\n");
+	data->vcom_sel = mv / 10;
+	/* the value belongs to one unit, so it is not logged */
+	dev_info(dev, "VCOM taken from the chip\n");
+
+	return 0;
+}
+
 static int tps65185_vposneg_enable(struct regulator_dev *rdev)
 {
 	struct tps65185_data *data = rdev_get_drvdata(rdev);
 	int ret;
+
+	/* the chip may have slept or lost its supply since */
+	if (data->vcom_sel) {
+		ret = tps65185_write_vcom(data, data->vcom_sel);
+		if (ret) {
+			dev_err(data->dev, "VCOM is not set, the panel stays off: %d\n", ret);
+			return ret;
+		}
+	}
 
 	reinit_completion(&data->pgood_completion);
 	if (data->pwrup_gpio)
@@ -357,6 +454,7 @@ static int tps65185_probe(struct i2c_client *client)
 	struct tps65185_data *data;
 	struct regulator_config config = { };
 	struct regulator_dev *rdev;
+	u32 vcom_offset;
 	int ret = 0;
 	int i;
 
@@ -407,6 +505,14 @@ static int tps65185_probe(struct i2c_client *client)
 	init_completion(&data->pgood_completion);
 	init_completion(&data->tmst_completion);
 
+	/* before the interrupts: sleep resets the chip's registers */
+	if (!device_property_read_u32(&client->dev, "ti,vcom-stored-offset-microvolt",
+				      &vcom_offset)) {
+		ret = tps65185_vcom_from_chip(data, vcom_offset);
+		if (ret)
+			return ret;
+	}
+
 	ret = devm_request_threaded_irq(&client->dev, data->pgood_irq, NULL,
 					pgood_handler,
 					IRQF_TRIGGER_RISING | IRQF_ONESHOT,
@@ -429,21 +535,6 @@ static int tps65185_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(&client->dev, ret,
 				     "failed to enable temp irq\n");
-
-	/*
-	 * log what VCOM the chip holds after power up, before the
-	 * regulator core applies the device tree value. Read only.
-	 */
-	{
-		unsigned int v1, v2;
-
-		if (regmap_read(data->regmap, TPS65185_REG_VCOM1, &v1) ||
-		    regmap_read(data->regmap, TPS65185_REG_VCOM2, &v2))
-			return dev_err_probe(&client->dev, -EIO,
-					     "cannot read VCOM\n");
-		dev_info(&client->dev, "chip VCOM before setup: %u mV (VCOM2=%02x)\n",
-			 (v1 | (v2 & 1) << 8) * 10, v2);
-	}
 
 	config.driver_data = data;
 	config.dev = &client->dev;

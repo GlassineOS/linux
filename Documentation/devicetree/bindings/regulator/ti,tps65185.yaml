@@ -37,6 +37,13 @@ properties:
 
   vin-supply: true
 
+  ti,vcom-stored-offset-microvolt:
+    description:
+      Take the magnitude of VCOM from the chip's own non-volatile memory, where
+      the panel's maker stored it, and add this offset of the board. Without a
+      stored value the chip isn't registered, so the panel stays without power.
+      Needs wakeup-gpios. Not to be combined with a voltage in the vcom node.
+
   interrupts:
     maxItems: 1
 
@@ -48,6 +55,9 @@ properties:
         unevaluatedProperties: false
         type: object
         $ref: /schemas/regulator/regulator.yaml
+
+dependencies:
+  ti,vcom-stored-offset-microvolt: [ wakeup-gpios ]
 
 required:
   - compatible
