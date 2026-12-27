@@ -5,10 +5,10 @@
  * Copyright 2023 Andreas Kemnade (the Tolino Vision this starts from)
  * Copyright 2026 GlassineOS contributors
  *
- * The screen is off here: the panel's VCOM differs from unit to unit and a
- * wrong one can damage it. To use the screen, a tool that has read the unit's
- * own value sets regulator-min-microvolt and regulator-max-microvolt of the
- * vcom node and the status of tps65185 and epdc to "okay" in the built dtb.
+ * The panel's VCOM differs from unit to unit and a wrong one can damage it. No
+ * voltage is written here: the power chip's driver takes the one that is stored
+ * in this unit's chip, and the panel stays off when there is none. The panel's
+ * waveform is read from the unit as well (imx/epdc/epdc.fw).
  */
 
 /dts-v1/;
@@ -193,17 +193,13 @@
 		wakeup-gpios = <&gpio2 7 GPIO_ACTIVE_HIGH>;
 		enable-gpios = <&gpio2 8 GPIO_ACTIVE_HIGH>;
 		#thermal-sensor-cells = <0>;
-		status = "disabled";
+		/* what the vendor kernel adds on mainboards with PCB id 36 and 40 */
+		ti,vcom-stored-offset-microvolt = <250000>;
 
 		regulators {
 			vcom_reg: vcom {
 				regulator-name = "vcom";
-				/*
-				 * No voltage on purpose, see the top of this file. The
-				 * value is the magnitude of a negative voltage: what the
-				 * chip holds after power up, plus the 0.25 V the vendor
-				 * kernel adds on mainboards with PCB id 36 and 40.
-				 */
+				/* No voltage on purpose, see the top of this file. */
 			};
 
 			vposneg_reg: vposneg {
@@ -284,7 +280,7 @@
 	gdoe-offs = <0>;
 	gdclk-offs = <225>;
 	num-ce = <3>;
-	status = "disabled";
+	status = "okay";
 
 	/* vendor mode "PENG060D" */
 	timing {
