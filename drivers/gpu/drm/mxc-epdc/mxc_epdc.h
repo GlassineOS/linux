@@ -158,6 +158,7 @@ struct mxc_epdc {
 	 */
 	s8 *push;
 	u8 *push_line;
+	size_t push_pixels;
 	u64 next_seq;
 	u64 luts_busy;
 	/*

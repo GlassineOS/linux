@@ -16,6 +16,7 @@
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_crtc_helper.h>
 #include <drm/drm_damage_helper.h>
+#include <drm/drm_debugfs.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fb_dma_helper.h>
 #include <drm/drm_fb_helper.h>
@@ -215,7 +216,8 @@ static void mxc_epdc_pipe_enable(struct drm_simple_display_pipe *pipe,
 				   GFP_DMA | GFP_KERNEL);
 	priv->staging = vzalloc(m->hdisplay * m->vdisplay);
 	/* without these two, submits cannot push */
-	priv->push = vzalloc(m->hdisplay * m->vdisplay);
+	priv->push_pixels = m->hdisplay * m->vdisplay;
+	priv->push = vzalloc(priv->push_pixels);
 	priv->push_line = vzalloc(m->hdisplay);
 
 	if (priv->working_buffer_virt && priv->epdc_mem_virt && priv->staging) {
@@ -341,6 +343,24 @@ mxc_epdc_gem_create_object(struct drm_device *drm, size_t size)
 	return &obj->base;
 }
 
+static int mxc_epdc_push_show(struct seq_file *m, void *unused)
+{
+	struct drm_debugfs_entry *entry = m->private;
+	struct mxc_epdc *priv = container_of(entry->dev, struct mxc_epdc, drm);
+	struct mxc_epdc_push_stats st;
+
+	mutex_lock(&priv->queue_mutex);
+	mxc_epdc_push_stats(priv, priv->push_pixels, &st);
+	mutex_unlock(&priv->queue_mutex);
+
+	seq_printf(m, "moved %u\nleft alone: white %u black %u\nnet",
+		   st.moved, st.white_left, st.black_left);
+	for (int i = 0; i < MXC_EPDC_PUSH_STEPS; i++)
+		seq_printf(m, " %u", st.net[i]);
+	seq_putc(m, '\n');
+	return 0;
+}
+
 static struct drm_driver mxc_epdc_driver = {
 	.gem_create_object = mxc_epdc_gem_create_object,
 	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
@@ -453,6 +473,7 @@ static int mxc_epdc_probe(struct platform_device *pdev)
 	 */
 	pm_vt_switch_required(&pdev->dev, false);
 
+	drm_debugfs_add_file(&priv->drm, "push", mxc_epdc_push_show, NULL);
 	ret = drm_dev_register(&priv->drm, 0);
 
 	drm_client_setup(&priv->drm, NULL);

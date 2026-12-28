@@ -369,6 +369,7 @@ static void t_finish(struct t_ctx *t)
 
 static void t_push_needs_rest(struct kunit *test)
 {
+	struct mxc_epdc_push_stats st;
 	struct t_ctx *t = test->priv;
 	u16 *wb;
 
@@ -402,6 +403,22 @@ static void t_push_needs_rest(struct kunit *test)
 	/* outside the rectangle nothing changes */
 	KUNIT_EXPECT_EQ(test, wb[8], 0);
 	t_finish(t);
+
+	/* the counts: a white at the limit, a white far from it, a grey */
+	t->priv->push[0] = 8 * 2;
+	t->priv->staging[0] = 0xf0;
+	t->priv->push[1] = -8 * 2;
+	t->priv->staging[1] = 0xf0;
+	t->priv->push[2] = 12 * 2 | 1;
+	t->priv->staging[2] = 0x80;
+	mutex_lock(&t->priv->queue_mutex);
+	mxc_epdc_push_stats(t->priv, 3, &st);
+	mutex_unlock(&t->priv->queue_mutex);
+	KUNIT_EXPECT_EQ(test, st.white_left, 1);
+	KUNIT_EXPECT_EQ(test, st.black_left, 0);
+	KUNIT_EXPECT_EQ(test, st.moved, 1);
+	KUNIT_EXPECT_EQ(test, st.net[8], 2);
+	KUNIT_EXPECT_EQ(test, st.net[9], 1);
 
 	t->priv->working_buffer_virt = NULL;
 }

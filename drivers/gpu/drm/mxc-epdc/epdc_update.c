@@ -1134,6 +1134,32 @@ static void epdc_push(struct mxc_epdc *priv, const struct drm_rect *r,
 	}
 }
 
+/*
+ * What the counts say, for debugfs: "left alone" are the pixels which show black
+ * or white and which push_limit keeps from being pushed further to that side.
+ */
+void mxc_epdc_push_stats(struct mxc_epdc *priv, size_t pixels,
+			 struct mxc_epdc_push_stats *st)
+{
+	int limit = clamp(READ_ONCE(push_limit), 0, 60);
+
+	lockdep_assert_held(&priv->queue_mutex);
+	memset(st, 0, sizeof(*st));
+	if (!priv->push || !priv->staging)
+		return;
+	for (size_t i = 0; i < pixels; i++) {
+		int net = priv->push[i] >> 1;
+		u8 value = priv->staging[i];
+
+		st->moved += priv->push[i] & 1;
+		st->net[min(abs(net), MXC_EPDC_PUSH_STEPS - 1)]++;
+		if (value == 0xf0 && net >= limit)
+			st->white_left++;
+		else if (!value && net <= -limit)
+			st->black_left++;
+	}
+}
+
 /* only the format with 5 bit states and staging in 16 grey steps */
 static bool epdc_can_push(struct mxc_epdc *priv)
 {
