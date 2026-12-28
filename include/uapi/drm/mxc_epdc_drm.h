@@ -150,9 +150,10 @@ struct drm_mxc_epdc_query {
 /**
  * struct drm_mxc_epdc_submit - one update of the panel
  * @cookie: returned in the event
- * @fb_id: framebuffer with the content, linear XRGB8888, pitch and offset
- *	multiples of 4; a pixel of the buffer is the pixel of the panel at the
- *	same coordinates
+ * @fb_id: framebuffer with the content, linear: XRGB8888, pitch and offset
+ *	multiples of 4, or R8, taken as grey and faster (a driver without it
+ *	refuses to add such a framebuffer); a pixel of the buffer is the pixel
+ *	of the panel at the same coordinates
  * @x: left edge of the rectangle, which must lie inside the panel and the buffer
  * @y: top edge
  * @width: not zero

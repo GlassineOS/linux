@@ -234,6 +234,7 @@ static void mxc_epdc_pipe_enable(struct drm_simple_display_pipe *pipe,
 		gem = drm_fb_dma_get_gem_obj(plane_state->fb, 0);
 		mxc_epdc_send_single_update(&clip,
 					    plane_state->fb->pitches[0],
+					    plane_state->fb->format->cpp[0],
 					    gem->vaddr, priv);
 	}
 
@@ -300,7 +301,9 @@ static void mxc_epdc_pipe_update(struct drm_simple_display_pipe *pipe,
 		dev_dbg(priv->drm.dev, "damaged: %d,%d-%d,%d\n",
 			clip.x1, clip.y1, clip.x2, clip.y2);
 
-		mxc_epdc_send_single_update(&clip, old_state->fb->pitches[0],
+		mxc_epdc_send_single_update(&clip,
+					    pipe->plane.state->fb->pitches[0],
+					    pipe->plane.state->fb->format->cpp[0],
 					    gem->vaddr, priv);
 	}
 
@@ -316,6 +319,8 @@ static const struct drm_simple_display_pipe_funcs mxc_epdc_funcs = {
 
 static const uint32_t mxc_epdc_formats[] = {
 	DRM_FORMAT_XRGB8888,
+	/* one channel, taken as grey: no colours to weigh, a quarter to copy */
+	DRM_FORMAT_R8,
 };
 
 /*

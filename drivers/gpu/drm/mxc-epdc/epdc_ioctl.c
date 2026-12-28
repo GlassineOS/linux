@@ -65,15 +65,17 @@ int mxc_epdc_check_submit(struct mxc_epdc *priv,
 int mxc_epdc_check_fb(const struct drm_mxc_epdc_submit *args,
 		      const struct drm_framebuffer *fb, size_t size)
 {
+	unsigned int cpp = fb->format->cpp[0];
 	u64 end;
 
-	if (fb->format->format != DRM_FORMAT_XRGB8888 ||
+	if ((fb->format->format != DRM_FORMAT_XRGB8888 &&
+	     fb->format->format != DRM_FORMAT_R8) ||
 	    ((fb->flags & DRM_MODE_FB_MODIFIERS) &&
 	     fb->modifier != DRM_FORMAT_MOD_LINEAR))
 		return -EINVAL;
 
-	if (fb->pitches[0] % 4 || fb->offsets[0] % 4 ||
-	    fb->pitches[0] / 4 < fb->width)
+	if (fb->pitches[0] % cpp || fb->offsets[0] % cpp ||
+	    fb->pitches[0] / cpp < fb->width)
 		return -EINVAL;
 
 	if (args->x + args->width > fb->width ||
@@ -82,7 +84,7 @@ int mxc_epdc_check_fb(const struct drm_mxc_epdc_submit *args,
 
 	end = fb->offsets[0] +
 	      (u64)(args->y + args->height - 1) * fb->pitches[0] +
-	      (u64)(args->x + args->width) * 4;
+	      (u64)(args->x + args->width) * cpp;
 	if (end > size)
 		return -EINVAL;
 
@@ -157,6 +159,7 @@ static int mxc_epdc_submit_ioctl(struct drm_device *drm, void *data,
 		drm_rect_init(&clip, args->x, args->y,
 			      args->width, args->height);
 		ret = mxc_epdc_queue_update(priv, &clip, fb->pitches[0],
+					    fb->format->cpp[0],
 					    gem->vaddr + fb->offsets[0],
 					    args->waveform_mode,
 					    args->update_mode,

@@ -7,6 +7,7 @@
  * Copyright 2017 NXP
  */
 
+#include <linux/unaligned.h>
 #include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/minmax.h>
@@ -655,6 +656,39 @@ static void epdc_from_rgb_shift(struct drm_rect *clip, void *vaddr, int pitch, u
 	}
 }
 
+/* 8 bit grey, for the 5 bit waveforms: four pixels at a time */
+static void epdc_from_grey(const struct drm_rect *clip, const void *vaddr,
+			   int pitch, u8 *dst, int dst_pitch)
+{
+	int w = drm_rect_width(clip), x, y;
+
+	for (y = clip->y1; y < clip->y2; y++) {
+		const u8 *s = vaddr + y * pitch + clip->x1;
+		u8 *d = dst + y * dst_pitch + clip->x1;
+
+		for (x = 0; x + 4 <= w; x += 4)
+			put_unaligned(get_unaligned((const u32 *)(s + x)) &
+				      0xf0f0f0f0, (u32 *)(d + x));
+		for (; x < w; x++)
+			d[x] = s[x] & 0xf0;
+	}
+}
+
+static void epdc_from_grey_shift(const struct drm_rect *clip,
+				 const void *vaddr, int pitch, u8 *dst,
+				 int dst_pitch)
+{
+	int x, y;
+
+	for (y = clip->y1; y < clip->y2; y++) {
+		const u8 *s = vaddr + y * pitch;
+		u8 *d = dst + y * dst_pitch;
+
+		for (x = clip->x1; x < clip->x2; x++)
+			d[x] = (s[x] >> 2) | 0xC0;
+	}
+}
+
 static void epdc_submit_update(struct mxc_epdc *priv,
 			       u32 lut_num, u32 waveform_mode, u32 update_mode,
 			       bool use_dry_run, bool use_test_mode, u32 np_val)
@@ -1080,7 +1114,16 @@ static void epdc_push(struct mxc_epdc *priv, const struct drm_rect *r,
 		size_t row = (size_t)y * priv->epdc_mem_width;
 
 		for (x = r->x1; x < r->x2; x++) {
-			u8 value = priv->staging[row + x];
+			u8 value;
+
+			/* nothing moved, or nothing to pay back: no change */
+			while (x + 4 <= r->x2 &&
+			       !(get_unaligned((u32 *)(priv->push + row + x)) &
+				 (balance ? 0xfefefefe : 0x01010101)))
+				x += 4;
+			if (x == r->x2)
+				break;
+			value = priv->staging[row + x];
 
 			if (!mxc_epdc_push_pixel(&priv->push[row + x], value,
 						 balance, limit))
@@ -1099,10 +1142,20 @@ static bool epdc_can_push(struct mxc_epdc *priv)
 	       priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P5N;
 }
 
+/* cpp: bytes per pixel, 4 (XRGB8888) or 1 (R8, taken as grey) */
 static void epdc_convert(struct mxc_epdc *priv, struct drm_rect *area,
-			 void *vaddr, int pitch)
+			 void *vaddr, int pitch, int cpp)
 {
-	if (priv->rev < 30 || priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P4N)
+	bool nibble = priv->rev < 30 ||
+		      priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P4N;
+
+	if (cpp == 1 && nibble)
+		epdc_from_grey(area, vaddr, pitch, priv->staging,
+			       priv->epdc_mem_width);
+	else if (cpp == 1)
+		epdc_from_grey_shift(area, vaddr, pitch, priv->staging,
+				     priv->epdc_mem_width);
+	else if (nibble)
 		epdc_from_rgb_clear_lower_nibble(area, vaddr, pitch,
 						 priv->staging,
 						 priv->epdc_mem_width);
@@ -1117,7 +1170,7 @@ static void epdc_convert(struct mxc_epdc *priv, struct drm_rect *area,
  */
 static void epdc_convert_noting(struct mxc_epdc *priv,
 				const struct drm_rect *clip, void *vaddr,
-				int pitch, bool fully)
+				int pitch, int cpp, bool fully)
 {
 	int y, x, w = drm_rect_width(clip);
 
@@ -1128,8 +1181,15 @@ static void epdc_convert_noting(struct mxc_epdc *priv,
 		row.y1 = y;
 		row.y2 = y + 1;
 		memcpy(priv->push_line, priv->staging + offs, w);
-		epdc_convert(priv, &row, vaddr, pitch);
+		epdc_convert(priv, &row, vaddr, pitch, cpp);
 		for (x = 0; x < w; x++) {
+			/* most of a rectangle did not change */
+			while (x + 4 <= w &&
+			       get_unaligned((u32 *)(priv->push_line + x)) ==
+			       get_unaligned((u32 *)(priv->staging + offs + x)))
+				x += 4;
+			if (x == w)
+				break;
 			if (priv->push_line[x] == priv->staging[offs + x])
 				continue;
 			if (fully)
@@ -1145,7 +1205,7 @@ static void epdc_convert_noting(struct mxc_epdc *priv,
  * "file", it gets an event if and only if this returns 0.
  */
 int mxc_epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
-			  int pitch, void *vaddr, u32 waveform_mode,
+			  int pitch, int cpp, void *vaddr, u32 waveform_mode,
 			  u32 update_mode, struct drm_file *file, u64 cookie,
 			  u32 flags)
 {
@@ -1199,13 +1259,13 @@ int mxc_epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
 	}
 
 	if (epdc_can_push(priv))
-		epdc_convert_noting(priv, clip, vaddr, pitch,
+		epdc_convert_noting(priv, clip, vaddr, pitch, cpp,
 				    update_mode == UPDATE_MODE_FULL ||
 				    /* what this one changes it drives */
 				    flags & DRM_MXC_EPDC_SUBMIT_PUSH ||
 				    waveform_mode == priv->wv_modes.mode_gc16);
 	else
-		epdc_convert(priv, &area, vaddr, pitch);
+		epdc_convert(priv, &area, vaddr, pitch, cpp);
 	if (flags)
 		epdc_push(priv, clip, flags & DRM_MXC_EPDC_SUBMIT_BALANCE);
 
@@ -1238,10 +1298,11 @@ out:
 	return ret;
 }
 
-int mxc_epdc_send_single_update(struct drm_rect *clip, int pitch, void *vaddr,
+int mxc_epdc_send_single_update(struct drm_rect *clip, int pitch, int cpp,
+				void *vaddr,
 				struct mxc_epdc *priv)
 {
-	return mxc_epdc_queue_update(priv, clip, pitch, vaddr,
+	return mxc_epdc_queue_update(priv, clip, pitch, cpp, vaddr,
 				     WAVEFORM_MODE_AUTO, UPDATE_MODE_PARTIAL,
 				     NULL, 0, 0);
 }

@@ -289,7 +289,7 @@ static int t_submit(struct t_ctx *t, int x1, int y1, int x2, int y2,
 		for (x = x1; x < x2; x++)
 			t->fb[y * TW + x] = gray * 0x010101;
 
-	ret = mxc_epdc_queue_update(t->priv, &r, TW * 4, t->fb, wf, mode,
+	ret = mxc_epdc_queue_update(t->priv, &r, TW * 4, 4, t->fb, wf, mode,
 				    t->file, cookie, t->flags);
 	t_settle(t);
 	return ret;
@@ -598,7 +598,7 @@ static void t_void_update_completes_without_its_lut(struct kunit *test)
 static int t_atomic(struct t_ctx *t, int x)
 {
 	struct drm_rect r = DRM_RECT_INIT(x, 0, 8, 8);
-	int ret = mxc_epdc_send_single_update(&r, TW * 4, t->fb, t->priv);
+	int ret = mxc_epdc_send_single_update(&r, TW * 4, 4, t->fb, t->priv);
 
 	t_settle(t);
 	return ret;
@@ -847,6 +847,46 @@ static void t_submit_fields(struct kunit *test)
 	fb.format = drm_format_info(DRM_FORMAT_RGB565);
 	KUNIT_EXPECT_EQ(test, mxc_epdc_check_fb(&good, &fb, TW * TH * 4),
 			-EINVAL);
+	/* grey: a byte per pixel */
+	fb.format = drm_format_info(DRM_FORMAT_R8);
+	fb.pitches[0] = TW;
+	KUNIT_EXPECT_EQ(test, mxc_epdc_check_fb(&good, &fb, TW * TH), 0);
+	KUNIT_EXPECT_EQ(test, mxc_epdc_check_fb(&good, &fb, TW * TH - 1),
+			-EINVAL);
+	fb.pitches[0] = TW - 1;
+	KUNIT_EXPECT_EQ(test, mxc_epdc_check_fb(&good, &fb, TW * TH),
+			-EINVAL);
+}
+
+/* the same picture in both formats ends as the same content, at any edge */
+static void t_grey_is_the_same(struct kunit *test)
+{
+	struct t_ctx *t = test->priv;
+	struct mxc_epdc *priv = t->priv;
+	u8 *grey = kunit_kmalloc(test, TW * TH, GFP_KERNEL);
+	u8 *want = kunit_kmalloc(test, TW * TH, GFP_KERNEL);
+	u32 *rgb = kunit_kmalloc(test, TW * TH * 4, GFP_KERNEL);
+	int i, n;
+
+	KUNIT_ASSERT_NOT_NULL(test, grey);
+	KUNIT_ASSERT_NOT_NULL(test, want);
+	KUNIT_ASSERT_NOT_NULL(test, rgb);
+	for (n = 0; n < 12; n++) {
+		struct drm_rect r = { n % 5, n % 3, TW - n % 7, TH - n % 2 };
+
+		for (i = 0; i < TW * TH; i++) {
+			grey[i] = i * 37 + n * 11;
+			rgb[i] = grey[i] * 0x010101;
+		}
+		memset(priv->staging, 0x50, TW * TH);
+		KUNIT_ASSERT_EQ(test, mxc_epdc_queue_update(priv, &r, TW * 4, 4,
+				rgb, AUTO, 0, NULL, 0, 0), 0);
+		memcpy(want, priv->staging, TW * TH);
+		memset(priv->staging, 0x50, TW * TH);
+		KUNIT_ASSERT_EQ(test, mxc_epdc_queue_update(priv, &r, TW, 1,
+				grey, AUTO, 0, NULL, 0, 0), 0);
+		KUNIT_EXPECT_MEMEQ(test, priv->staging, want, TW * TH);
+	}
 }
 
 /*
@@ -1069,6 +1109,7 @@ static struct kunit_case t_cases[] = {
 	KUNIT_CASE_SLOW(t_suspend_waits_for_the_discharge),
 	KUNIT_CASE(t_power_good_lingers),
 	KUNIT_CASE(t_submit_fields),
+	KUNIT_CASE(t_grey_is_the_same),
 	KUNIT_CASE_SLOW(t_random_updates),
 	{}
 };
