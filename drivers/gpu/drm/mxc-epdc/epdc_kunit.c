@@ -767,6 +767,58 @@ static void t_suspend_waits_for_the_discharge(struct kunit *test)
 	KUNIT_EXPECT_GE(test, ms, EPDC_TEST_DISCHARGE_MS);
 }
 
+/* hibernation: registers gone, memory and picture there */
+static void t_registers_come_back(struct kunit *test)
+{
+	struct t_ctx *t = test->priv;
+	struct mxc_epdc *priv = t->priv;
+	struct drm_display_mode m = {
+		.hdisplay = TW, .hsync_start = TW + 4, .hsync_end = TW + 6,
+		.htotal = TW + 10, .vdisplay = TH, .vsync_start = TH + 4,
+		.vsync_end = TH + 5, .vtotal = TH + 9,
+	};
+	struct drm_mxc_epdc_event_done ev;
+	u32 *before;
+	int lut;
+
+	before = kunit_kmalloc(test, TREGS, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, before);
+	priv->waveform_buffer_phys = 0x1000;
+	priv->working_buffer_phys = 0x2000;
+	mutex_lock(&priv->queue_mutex);
+	mxc_epdc_restore_hw(priv, &m);
+	memcpy(before, priv->fake_regs, TREGS);
+
+	/* lost, and written again by the restore */
+	memset(priv->fake_regs, 0, TREGS);
+	mxc_epdc_restore_hw(priv, &m);
+	KUNIT_EXPECT_EQ(test, priv->fake_regs[EPDC_WVADDR / 4], 0x1000);
+	KUNIT_EXPECT_EQ(test, priv->fake_regs[EPDC_RES / 4], TH << 16 | TW);
+	for (int i = 0; i < TREGS / 4; i++)
+		if (i != EPDC_STATUS_NEXTLUT / 4)
+			KUNIT_EXPECT_EQ(test, priv->fake_regs[i], before[i]);
+
+	/* no display was on: nothing to restore */
+	memset(priv->fake_regs, 0, TREGS);
+	priv->hw_ready = false;
+	mxc_epdc_restore_hw(priv, &m);
+	KUNIT_EXPECT_EQ(test, priv->fake_regs[EPDC_WVADDR / 4], 0);
+	priv->hw_ready = true;
+	mxc_epdc_restore_hw(priv, &m);
+	mutex_unlock(&priv->queue_mutex);
+
+	/* the first update after it is an ordinary one */
+	t_reg(t, EPDC_STATUS_NEXTLUT, EPDC_STATUS_NEXTLUT_NEXT_LUT_VALID);
+	KUNIT_ASSERT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xf0, DU, PART, 1), 0);
+	KUNIT_ASSERT_NOT_NULL(test, priv->cur_update);
+	KUNIT_EXPECT_FALSE(test, priv->in_init);
+	lut = t_lut(t);
+	t_wb_done(t, NULL, 0, false);
+	t_lut_done(t, lut);
+	KUNIT_ASSERT_NOT_NULL(test, t_next_event(t, &ev));
+	KUNIT_EXPECT_EQ(test, ev.cookie, 1);
+}
+
 static void t_power_good_lingers(struct kunit *test)
 {
 	struct t_ctx *t = test->priv;
@@ -1147,6 +1199,7 @@ static struct kunit_case t_cases[] = {
 	KUNIT_CASE(t_failed_power_up),
 	KUNIT_CASE_SLOW(t_3v3_stays_for_the_discharge),
 	KUNIT_CASE_SLOW(t_suspend_waits_for_the_discharge),
+	KUNIT_CASE(t_registers_come_back),
 	KUNIT_CASE(t_power_good_lingers),
 	KUNIT_CASE(t_submit_fields),
 	KUNIT_CASE(t_grey_is_the_same),

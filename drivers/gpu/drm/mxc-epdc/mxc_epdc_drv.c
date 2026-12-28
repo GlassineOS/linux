@@ -381,9 +381,24 @@ static int mxc_epdc_pm_resume(struct device *dev)
 	return 0;
 }
 
+static int mxc_epdc_pm_restore(struct device *dev)
+{
+	struct mxc_epdc *priv = dev_get_drvdata(dev);
+
+	mutex_lock(&priv->queue_mutex);
+	mxc_epdc_restore_hw(priv, &priv->pipe.crtc.state->adjusted_mode);
+	mutex_unlock(&priv->queue_mutex);
+
+	return mxc_epdc_pm_resume(dev);
+}
+
 static const struct dev_pm_ops mxc_epdc_pm_ops = {
-        SET_SYSTEM_SLEEP_PM_OPS(mxc_epdc_pm_suspend,
-				mxc_epdc_pm_resume)
+	.suspend = pm_sleep_ptr(mxc_epdc_pm_suspend),
+	.resume = pm_sleep_ptr(mxc_epdc_pm_resume),
+	.freeze = pm_sleep_ptr(mxc_epdc_pm_suspend),
+	.thaw = pm_sleep_ptr(mxc_epdc_pm_resume),
+	.poweroff = pm_sleep_ptr(mxc_epdc_pm_suspend),
+	.restore = pm_sleep_ptr(mxc_epdc_pm_restore),
 };
 
 static int mxc_epdc_probe(struct platform_device *pdev)

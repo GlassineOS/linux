@@ -202,6 +202,12 @@ static inline void epdc_write(struct mxc_epdc *priv, u32 reg, u32 data)
 #if IS_ENABLED(CONFIG_DRM_MXC_EPDC_KUNIT_TEST)
 	if (priv->fake_regs) {
 		priv->fake_regs[reg / 4] = data;
+		/* the reset waits for the clock gate it closes */
+		if (reg == EPDC_CTRL_SET)
+			priv->fake_regs[EPDC_CTRL / 4] |= data |
+				(data & EPDC_CTRL_SFTRST ? EPDC_CTRL_CLKGATE : 0);
+		if (reg == EPDC_CTRL_CLEAR)
+			priv->fake_regs[EPDC_CTRL / 4] &= ~data;
 		return;
 	}
 #endif
