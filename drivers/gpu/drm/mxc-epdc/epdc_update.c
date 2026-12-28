@@ -1178,6 +1178,20 @@ static bool epdc_can_push(struct mxc_epdc *priv)
 	       priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P5N;
 }
 
+/* nothing of the rectangle is left to be pushed */
+static void epdc_push_cleared(struct mxc_epdc *priv,
+			      const struct drm_rect *clip)
+{
+	int y, x;
+
+	for (y = clip->y1; y < clip->y2; y++) {
+		s8 *p = priv->push + (size_t)y * priv->epdc_mem_width;
+
+		for (x = clip->x1; x < clip->x2; x++)
+			p[x] &= ~1;
+	}
+}
+
 /* cpp: bytes per pixel, 4 (XRGB8888) or 1 (R8, taken as grey) */
 static void epdc_convert(struct mxc_epdc *priv, struct drm_rect *area,
 			 void *vaddr, int pitch, int cpp)
@@ -1347,6 +1361,10 @@ int mxc_epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
 	} else {
 		epdc_convert(priv, &area, vaddr, pitch, cpp);
 	}
+	/* a flash clears every pixel of it, not only what it changes */
+	if (epdc_can_push(priv) && update_mode == UPDATE_MODE_FULL &&
+	    waveform_mode == priv->wv_modes.mode_gc16)
+		epdc_push_cleared(priv, clip);
 	if (flags)
 		epdc_push(priv, clip, flags & DRM_MXC_EPDC_SUBMIT_BALANCE);
 

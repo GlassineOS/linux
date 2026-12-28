@@ -419,6 +419,16 @@ static void t_push_needs_rest(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, t->priv->push[0], 8 * 2);
 	t_finish(t);
 
+	/* a flash clears what it does not change, too; a DU over it does not */
+	t->flags = 0;
+	t->priv->push[0] = 2 * 2 | 1;
+	KUNIT_ASSERT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, DU, PART, 6), 0);
+	KUNIT_EXPECT_EQ(test, t->priv->push[0], 2 * 2 | 1);
+	t_finish(t);
+	KUNIT_ASSERT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, GC16, FULL, 7), 0);
+	KUNIT_EXPECT_EQ(test, t->priv->push[0], 2 * 2);
+	t_finish(t);
+
 	/* the counts: a white at the limit, a white far from it, a grey */
 	t->priv->push[0] = 8 * 2;
 	t->priv->staging[0] = 0xf0;
