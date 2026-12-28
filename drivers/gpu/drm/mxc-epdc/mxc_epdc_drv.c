@@ -310,7 +310,26 @@ static const uint32_t mxc_epdc_formats[] = {
 	DRM_FORMAT_XRGB8888,
 };
 
+/*
+ * The controller never reads a framebuffer: the CPU copies it to a buffer of
+ * the driver's own. So they can be cached and nothing has to be written back
+ * for the device. Reading them, here and in programs which blend, is several
+ * times faster than from write-combined memory.
+ */
+static struct drm_gem_object *
+mxc_epdc_gem_create_object(struct drm_device *drm, size_t size)
+{
+	struct drm_gem_dma_object *obj = kzalloc(sizeof(*obj), GFP_KERNEL);
+
+	if (!obj)
+		return ERR_PTR(-ENOMEM);
+	obj->map_noncoherent = true;
+
+	return &obj->base;
+}
+
 static struct drm_driver mxc_epdc_driver = {
+	.gem_create_object = mxc_epdc_gem_create_object,
 	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
 	.fops = &fops,
 	.ioctls = mxc_epdc_ioctls,
