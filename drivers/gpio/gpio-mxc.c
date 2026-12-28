@@ -452,7 +452,10 @@ static int mxc_gpio_probe(struct platform_device *pdev)
 	if (IS_ERR(port->clk))
 		return PTR_ERR(port->clk);
 
-	if (of_device_is_compatible(np, "fsl,imx7d-gpio"))
+	/* the i.MX6SL keeps its registers in a suspend, but not in hibernation */
+	if (of_device_is_compatible(np, "fsl,imx7d-gpio") ||
+	    (IS_ENABLED(CONFIG_HIBERNATION) &&
+	     of_device_is_compatible(np, "fsl,imx6sl-gpio")))
 		port->power_off = true;
 
 	pm_runtime_get_noresume(&pdev->dev);

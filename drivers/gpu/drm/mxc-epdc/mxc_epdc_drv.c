@@ -214,6 +214,9 @@ static void mxc_epdc_pipe_enable(struct drm_simple_display_pipe *pipe,
 				   &priv->working_buffer_phys,
 				   GFP_DMA | GFP_KERNEL);
 	priv->staging = vzalloc(m->hdisplay * m->vdisplay);
+	/* without these two, submits cannot push */
+	priv->push = vzalloc(m->hdisplay * m->vdisplay);
+	priv->push_line = vzalloc(m->hdisplay);
 
 	if (priv->working_buffer_virt && priv->epdc_mem_virt && priv->staging) {
 		struct drm_rect clip;
@@ -231,6 +234,7 @@ static void mxc_epdc_pipe_enable(struct drm_simple_display_pipe *pipe,
 		gem = drm_fb_dma_get_gem_obj(plane_state->fb, 0);
 		mxc_epdc_send_single_update(&clip,
 					    plane_state->fb->pitches[0],
+					    plane_state->fb->format->cpp[0],
 					    gem->vaddr, priv);
 	}
 
@@ -253,6 +257,10 @@ static void mxc_epdc_pipe_disable(struct drm_simple_display_pipe *pipe)
 
 	vfree(priv->staging);
 	priv->staging = NULL;
+	vfree(priv->push);
+	priv->push = NULL;
+	vfree(priv->push_line);
+	priv->push_line = NULL;
 
 	if (priv->epdc_mem_virt) {
 		dma_free_wc(priv->drm.dev, priv->epdc_mem_width * priv->epdc_mem_height,
@@ -293,7 +301,9 @@ static void mxc_epdc_pipe_update(struct drm_simple_display_pipe *pipe,
 		dev_dbg(priv->drm.dev, "damaged: %d,%d-%d,%d\n",
 			clip.x1, clip.y1, clip.x2, clip.y2);
 
-		mxc_epdc_send_single_update(&clip, old_state->fb->pitches[0],
+		mxc_epdc_send_single_update(&clip,
+					    pipe->plane.state->fb->pitches[0],
+					    pipe->plane.state->fb->format->cpp[0],
 					    gem->vaddr, priv);
 	}
 
@@ -309,6 +319,8 @@ static const struct drm_simple_display_pipe_funcs mxc_epdc_funcs = {
 
 static const uint32_t mxc_epdc_formats[] = {
 	DRM_FORMAT_XRGB8888,
+	/* one channel, taken as grey: no colours to weigh, a quarter to copy */
+	DRM_FORMAT_R8,
 };
 
 /*
@@ -369,9 +381,24 @@ static int mxc_epdc_pm_resume(struct device *dev)
 	return 0;
 }
 
+static int mxc_epdc_pm_restore(struct device *dev)
+{
+	struct mxc_epdc *priv = dev_get_drvdata(dev);
+
+	mutex_lock(&priv->queue_mutex);
+	mxc_epdc_restore_hw(priv, &priv->pipe.crtc.state->adjusted_mode);
+	mutex_unlock(&priv->queue_mutex);
+
+	return mxc_epdc_pm_resume(dev);
+}
+
 static const struct dev_pm_ops mxc_epdc_pm_ops = {
-        SET_SYSTEM_SLEEP_PM_OPS(mxc_epdc_pm_suspend,
-				mxc_epdc_pm_resume)
+	.suspend = pm_sleep_ptr(mxc_epdc_pm_suspend),
+	.resume = pm_sleep_ptr(mxc_epdc_pm_resume),
+	.freeze = pm_sleep_ptr(mxc_epdc_pm_suspend),
+	.thaw = pm_sleep_ptr(mxc_epdc_pm_resume),
+	.poweroff = pm_sleep_ptr(mxc_epdc_pm_suspend),
+	.restore = pm_sleep_ptr(mxc_epdc_pm_restore),
 };
 
 static int mxc_epdc_probe(struct platform_device *pdev)

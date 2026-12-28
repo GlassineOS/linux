@@ -17,6 +17,7 @@ struct regmap;
 struct ntxec {
 	struct device *dev;
 	struct regmap *regmap;
+	bool has_homepad;
 };
 
 /*

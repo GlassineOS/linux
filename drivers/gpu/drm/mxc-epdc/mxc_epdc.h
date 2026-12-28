@@ -151,6 +151,13 @@ struct mxc_epdc {
 	bool failed;		/* until the pipe is enabled again */
 
 	u8 *staging;		/* newest content; epdc_mem lags behind */
+	/*
+	 * Per pixel, for DRM_MXC_EPDC_SUBMIT_PUSH: bit 0 moved since it was
+	 * last driven fully, the rest the pushes to white minus those to
+	 * black. push_line holds one row of staging. NULL: no pushing.
+	 */
+	s8 *push;
+	u8 *push_line;
 	u64 next_seq;
 	u64 luts_busy;
 	/*
@@ -195,6 +202,12 @@ static inline void epdc_write(struct mxc_epdc *priv, u32 reg, u32 data)
 #if IS_ENABLED(CONFIG_DRM_MXC_EPDC_KUNIT_TEST)
 	if (priv->fake_regs) {
 		priv->fake_regs[reg / 4] = data;
+		/* the reset waits for the clock gate it closes */
+		if (reg == EPDC_CTRL_SET)
+			priv->fake_regs[EPDC_CTRL / 4] |= data |
+				(data & EPDC_CTRL_SFTRST ? EPDC_CTRL_CLKGATE : 0);
+		if (reg == EPDC_CTRL_CLEAR)
+			priv->fake_regs[EPDC_CTRL / 4] &= ~data;
 		return;
 	}
 #endif

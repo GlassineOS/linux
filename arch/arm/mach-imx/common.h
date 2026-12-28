@@ -136,4 +136,10 @@ extern const struct smp_operations imx_smp_ops;
 extern const struct smp_operations imx7_smp_ops;
 extern const struct smp_operations ls1021a_smp_ops;
 
+#if defined(CONFIG_HIBERNATION) && defined(CONFIG_SOC_IMX6SL)
+void imx6sl_hibernate_init(void);
+#else
+static inline void imx6sl_hibernate_init(void) {}
+#endif
+
 #endif

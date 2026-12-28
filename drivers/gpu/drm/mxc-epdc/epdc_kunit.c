@@ -39,6 +39,7 @@ struct t_ctx {
 	struct mxc_epdc *priv;
 	struct drm_file *file;
 	u32 *fb;		/* TW * TH XRGB8888 */
+	u32 flags;		/* of the next submits */
 	struct t_supply supply[T_SUPPLIES];
 	struct regulator_desc desc[T_SUPPLIES];
 };
@@ -288,8 +289,8 @@ static int t_submit(struct t_ctx *t, int x1, int y1, int x2, int y2,
 		for (x = x1; x < x2; x++)
 			t->fb[y * TW + x] = gray * 0x010101;
 
-	ret = mxc_epdc_queue_update(t->priv, &r, TW * 4, t->fb, wf, mode,
-				    t->file, cookie);
+	ret = mxc_epdc_queue_update(t->priv, &r, TW * 4, 4, t->fb, wf, mode,
+				    t->file, cookie, t->flags);
 	t_settle(t);
 	return ret;
 }
@@ -323,6 +324,87 @@ static int t_lut(struct t_ctx *t)
 #define AUTO	WAVEFORM_MODE_AUTO
 #define PART	UPDATE_MODE_PARTIAL
 #define FULL	UPDATE_MODE_FULL
+
+static void t_push_counts(struct kunit *test)
+{
+	s8 rec = 0;
+	int i;
+
+	/* nothing moved: nothing to push, nothing to pay back */
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_push_pixel(&rec, 0xf0, false, 8));
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_push_pixel(&rec, 0, true, 8));
+	/* moved to white: once */
+	rec = 1;
+	KUNIT_EXPECT_TRUE(test, mxc_epdc_push_pixel(&rec, 0xf0, false, 8));
+	KUNIT_EXPECT_EQ(test, rec, 2);
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_push_pixel(&rec, 0xf0, false, 8));
+	/* paid back at black, not at white */
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_push_pixel(&rec, 0xf0, true, 8));
+	KUNIT_EXPECT_TRUE(test, mxc_epdc_push_pixel(&rec, 0, true, 8));
+	KUNIT_EXPECT_EQ(test, rec, 0);
+	/* a grey is not pushed */
+	rec = 1;
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_push_pixel(&rec, 0x80, false, 8));
+	KUNIT_EXPECT_EQ(test, rec, 0);
+	/* never further from even than the limit, to either side */
+	for (i = 0; i < 100; i++) {
+		rec |= 1;
+		mxc_epdc_push_pixel(&rec, 0, false, 8);
+	}
+	KUNIT_EXPECT_EQ(test, rec >> 1, -8);
+	for (i = 0; i < 100; i++)
+		mxc_epdc_push_pixel(&rec, 0xf0, true, 8);
+	KUNIT_EXPECT_EQ(test, rec >> 1, 0);
+}
+
+/* run the update just submitted to its end */
+static void t_finish(struct t_ctx *t)
+{
+	int lut = t->priv->cur_update->lut_num;
+
+	t_wb_done(t, NULL, 0, false);
+	t_lut_done(t, lut);
+	t_drop_events(t);
+}
+
+static void t_push_needs_rest(struct kunit *test)
+{
+	struct t_ctx *t = test->priv;
+	u16 *wb;
+
+	/* the format of the test's other cases cannot push */
+	t->flags = DRM_MXC_EPDC_SUBMIT_PUSH;
+	KUNIT_EXPECT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, DU, PART, 1),
+			-EOPNOTSUPP);
+
+	t->priv->buf_pix_fmt = EPDC_FORMAT_BUF_PIXEL_FORMAT_P5N;
+	t->priv->push = kunit_kzalloc(test, TW * TH, GFP_KERNEL);
+	t->priv->push_line = kunit_kzalloc(test, TW, GFP_KERNEL);
+	wb = kunit_kzalloc(test, TW * TH * 2, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, t->priv->push);
+	KUNIT_ASSERT_NOT_NULL(test, t->priv->push_line);
+	KUNIT_ASSERT_NOT_NULL(test, wb);
+	t->priv->working_buffer_virt = (void *)wb;
+
+	t->flags = 0;
+	KUNIT_ASSERT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, DU, PART, 2), 0);
+	KUNIT_EXPECT_EQ(test, t->priv->push[0], 1);
+	t->flags = DRM_MXC_EPDC_SUBMIT_PUSH;
+	KUNIT_EXPECT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, GC16, PART, 3),
+			-EBUSY);
+	t_finish(t);
+
+	wb[0] = 0x0400 | 30 << 5 | 30;
+	KUNIT_ASSERT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, GC16, PART, 4), 0);
+	/* white is told to be black; the LUT bits stay */
+	KUNIT_EXPECT_EQ(test, wb[0], 0x0400);
+	KUNIT_EXPECT_EQ(test, t->priv->push[0], 2);
+	/* outside the rectangle nothing changes */
+	KUNIT_EXPECT_EQ(test, wb[8], 0);
+	t_finish(t);
+
+	t->priv->working_buffer_virt = NULL;
+}
 
 static void t_one_event_when_the_lut_is_done(struct kunit *test)
 {
@@ -516,7 +598,7 @@ static void t_void_update_completes_without_its_lut(struct kunit *test)
 static int t_atomic(struct t_ctx *t, int x)
 {
 	struct drm_rect r = DRM_RECT_INIT(x, 0, 8, 8);
-	int ret = mxc_epdc_send_single_update(&r, TW * 4, t->fb, t->priv);
+	int ret = mxc_epdc_send_single_update(&r, TW * 4, 4, t->fb, t->priv);
 
 	t_settle(t);
 	return ret;
@@ -685,6 +767,58 @@ static void t_suspend_waits_for_the_discharge(struct kunit *test)
 	KUNIT_EXPECT_GE(test, ms, EPDC_TEST_DISCHARGE_MS);
 }
 
+/* hibernation: registers gone, memory and picture there */
+static void t_registers_come_back(struct kunit *test)
+{
+	struct t_ctx *t = test->priv;
+	struct mxc_epdc *priv = t->priv;
+	struct drm_display_mode m = {
+		.hdisplay = TW, .hsync_start = TW + 4, .hsync_end = TW + 6,
+		.htotal = TW + 10, .vdisplay = TH, .vsync_start = TH + 4,
+		.vsync_end = TH + 5, .vtotal = TH + 9,
+	};
+	struct drm_mxc_epdc_event_done ev;
+	u32 *before;
+	int lut;
+
+	before = kunit_kmalloc(test, TREGS, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, before);
+	priv->waveform_buffer_phys = 0x1000;
+	priv->working_buffer_phys = 0x2000;
+	mutex_lock(&priv->queue_mutex);
+	mxc_epdc_restore_hw(priv, &m);
+	memcpy(before, priv->fake_regs, TREGS);
+
+	/* lost, and written again by the restore */
+	memset(priv->fake_regs, 0, TREGS);
+	mxc_epdc_restore_hw(priv, &m);
+	KUNIT_EXPECT_EQ(test, priv->fake_regs[EPDC_WVADDR / 4], 0x1000);
+	KUNIT_EXPECT_EQ(test, priv->fake_regs[EPDC_RES / 4], TH << 16 | TW);
+	for (int i = 0; i < TREGS / 4; i++)
+		if (i != EPDC_STATUS_NEXTLUT / 4)
+			KUNIT_EXPECT_EQ(test, priv->fake_regs[i], before[i]);
+
+	/* no display was on: nothing to restore */
+	memset(priv->fake_regs, 0, TREGS);
+	priv->hw_ready = false;
+	mxc_epdc_restore_hw(priv, &m);
+	KUNIT_EXPECT_EQ(test, priv->fake_regs[EPDC_WVADDR / 4], 0);
+	priv->hw_ready = true;
+	mxc_epdc_restore_hw(priv, &m);
+	mutex_unlock(&priv->queue_mutex);
+
+	/* the first update after it is an ordinary one */
+	t_reg(t, EPDC_STATUS_NEXTLUT, EPDC_STATUS_NEXTLUT_NEXT_LUT_VALID);
+	KUNIT_ASSERT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xf0, DU, PART, 1), 0);
+	KUNIT_ASSERT_NOT_NULL(test, priv->cur_update);
+	KUNIT_EXPECT_FALSE(test, priv->in_init);
+	lut = t_lut(t);
+	t_wb_done(t, NULL, 0, false);
+	t_lut_done(t, lut);
+	KUNIT_ASSERT_NOT_NULL(test, t_next_event(t, &ev));
+	KUNIT_EXPECT_EQ(test, ev.cookie, 1);
+}
+
 static void t_power_good_lingers(struct kunit *test)
 {
 	struct t_ctx *t = test->priv;
@@ -726,7 +860,8 @@ static void t_submit_fields(struct kunit *test)
 } while (0)
 
 	KUNIT_EXPECT_EQ(test, mxc_epdc_check_submit(t->priv, &good), 0);
-	BAD(flags, 1);
+	BAD(flags, 4);
+	BAD(flags, DRM_MXC_EPDC_SUBMIT_PUSH | DRM_MXC_EPDC_SUBMIT_BALANCE);
 	BAD(reserved[0], 1);
 	BAD(reserved[1], 1);
 	BAD(update_mode, 2);
@@ -764,6 +899,86 @@ static void t_submit_fields(struct kunit *test)
 	fb.format = drm_format_info(DRM_FORMAT_RGB565);
 	KUNIT_EXPECT_EQ(test, mxc_epdc_check_fb(&good, &fb, TW * TH * 4),
 			-EINVAL);
+	/* grey: a byte per pixel */
+	fb.format = drm_format_info(DRM_FORMAT_R8);
+	fb.pitches[0] = TW;
+	KUNIT_EXPECT_EQ(test, mxc_epdc_check_fb(&good, &fb, TW * TH), 0);
+	KUNIT_EXPECT_EQ(test, mxc_epdc_check_fb(&good, &fb, TW * TH - 1),
+			-EINVAL);
+	fb.pitches[0] = TW - 1;
+	KUNIT_EXPECT_EQ(test, mxc_epdc_check_fb(&good, &fb, TW * TH),
+			-EINVAL);
+}
+
+/* the same picture in both formats ends as the same content, at any edge */
+static void t_grey_is_the_same(struct kunit *test)
+{
+	struct t_ctx *t = test->priv;
+	struct mxc_epdc *priv = t->priv;
+	u8 *grey = kunit_kmalloc(test, TW * TH, GFP_KERNEL);
+	u8 *want = kunit_kmalloc(test, TW * TH, GFP_KERNEL);
+	u32 *rgb = kunit_kmalloc(test, TW * TH * 4, GFP_KERNEL);
+	s8 *notes;
+	int i, n;
+
+	KUNIT_ASSERT_NOT_NULL(test, grey);
+	KUNIT_ASSERT_NOT_NULL(test, want);
+	KUNIT_ASSERT_NOT_NULL(test, rgb);
+	for (n = 0; n < 12; n++) {
+		struct drm_rect r = { n % 5, n % 3, TW - n % 7, TH - n % 2 };
+
+		for (i = 0; i < TW * TH; i++) {
+			grey[i] = i * 37 + n * 11;
+			rgb[i] = grey[i] * 0x010101;
+		}
+		memset(priv->staging, 0x50, TW * TH);
+		KUNIT_ASSERT_EQ(test, mxc_epdc_queue_update(priv, &r, TW * 4, 4,
+				rgb, AUTO, 0, NULL, 0, 0), 0);
+		memcpy(want, priv->staging, TW * TH);
+		memset(priv->staging, 0x50, TW * TH);
+		KUNIT_ASSERT_EQ(test, mxc_epdc_queue_update(priv, &r, TW, 1,
+				grey, AUTO, 0, NULL, 0, 0), 0);
+		KUNIT_EXPECT_MEMEQ(test, priv->staging, want, TW * TH);
+	}
+
+	/* and with the same notes of what moved, from any notes before */
+	priv->buf_pix_fmt = EPDC_FORMAT_BUF_PIXEL_FORMAT_P5N;
+	priv->push = kunit_kzalloc(test, TW * TH, GFP_KERNEL);
+	priv->push_line = kunit_kzalloc(test, TW, GFP_KERNEL);
+	priv->working_buffer_virt = kunit_kzalloc(test, TW * TH * 2, GFP_KERNEL);
+	notes = kunit_kzalloc(test, TW * TH, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, priv->push);
+	KUNIT_ASSERT_NOT_NULL(test, priv->push_line);
+	KUNIT_ASSERT_NOT_NULL(test, priv->working_buffer_virt);
+	KUNIT_ASSERT_NOT_NULL(test, notes);
+	for (n = 0; n < 24; n++) {
+		struct drm_rect r = { n % 5, n % 3, TW - n % 7, TH - n % 2 };
+		u32 wave = n & 1 ? GC16 : DU;
+		int k;
+
+		for (i = 0; i < TW * TH; i++) {
+			/* some the same, some off by less than a level */
+			grey[i] = (i * 7 + n) % 3 ? 0x50 + i % 16 : i * 29 + n;
+			rgb[i] = grey[i] * 0x010101;
+		}
+		for (k = 0; k < 2; k++) {
+			memset(priv->staging, 0x50, TW * TH);
+			for (i = 0; i < TW * TH; i++)
+				priv->push[i] = (i + n) % 9 - 4;
+			KUNIT_ASSERT_EQ(test,
+				mxc_epdc_queue_update(priv, &r, k ? TW : TW * 4,
+						      k ? 1 : 4,
+						      k ? (void *)grey : rgb,
+						      wave, PART, NULL, 0, 0), 0);
+			if (k)
+				break;
+			memcpy(want, priv->staging, TW * TH);
+			memcpy(notes, priv->push, TW * TH);
+		}
+		KUNIT_EXPECT_MEMEQ(test, priv->staging, want, TW * TH);
+		KUNIT_EXPECT_MEMEQ(test, priv->push, notes, TW * TH);
+	}
+	priv->working_buffer_virt = NULL;
 }
 
 /*
@@ -968,6 +1183,8 @@ static void t_random_updates(struct kunit *test)
 }
 
 static struct kunit_case t_cases[] = {
+	KUNIT_CASE(t_push_counts),
+	KUNIT_CASE(t_push_needs_rest),
 	KUNIT_CASE(t_one_event_when_the_lut_is_done),
 	KUNIT_CASE(t_hw_buffer_waits_for_the_working_buffer),
 	KUNIT_CASE(t_waiting_updates_merge),
@@ -982,8 +1199,10 @@ static struct kunit_case t_cases[] = {
 	KUNIT_CASE(t_failed_power_up),
 	KUNIT_CASE_SLOW(t_3v3_stays_for_the_discharge),
 	KUNIT_CASE_SLOW(t_suspend_waits_for_the_discharge),
+	KUNIT_CASE(t_registers_come_back),
 	KUNIT_CASE(t_power_good_lingers),
 	KUNIT_CASE(t_submit_fields),
+	KUNIT_CASE(t_grey_is_the_same),
 	KUNIT_CASE_SLOW(t_random_updates),
 	{}
 };

@@ -502,6 +502,20 @@ void epdc_init_settings(struct mxc_epdc *priv, struct drm_display_mode *m)
 	clk_disable_unprepare(priv->epdc_clk_pix);
 }
 
+/*
+ * After hibernation: the controller has lost its registers, and the panel has
+ * kept its picture. The working buffer, which came back with the memory, says
+ * what that is, so there is nothing to clear and the next update starts from
+ * there.
+ */
+void mxc_epdc_restore_hw(struct mxc_epdc *priv, struct drm_display_mode *m)
+{
+	lockdep_assert_held(&priv->queue_mutex);
+
+	if (priv->hw_ready)
+		epdc_init_settings(priv, m);
+}
+
 int mxc_epdc_init_sequence(struct mxc_epdc *priv, struct drm_display_mode *m)
 {
 	/* Initialize EPDC, passing pointer to EPDC registers */
