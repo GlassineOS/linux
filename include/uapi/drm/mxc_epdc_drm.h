@@ -43,6 +43,34 @@
  * the controller would record the content as shown. The driver runs it when
  * the pipe is enabled.
  *
+ * Pushing and balancing
+ *
+ * A fast mode (DU, or a numbered black and white mode) stops short of full
+ * black and white, and a pixel which is white already is not driven again, so
+ * what moved leaves a shadow. Two flags of a submit drive such pixels once
+ * more, as far as the controller knows from the other end, so that they get
+ * the mode's whole drive. That drive is one-sided, outside what the waveform
+ * balances, so the driver counts it per pixel:
+ *
+ *  - DRM_MXC_EPDC_SUBMIT_PUSH: the pixels of the rectangle which a partial
+ *    update other than GC16 changed since they were last pushed or driven
+ *    fully, and which are black or white now (what this submit changes is
+ *    not pushed: its own waveform drives that). A pixel gets at most a fixed
+ *    number more pushes to one side than to the other (module parameter
+ *    push_limit); past that it is left alone.
+ *  - DRM_MXC_EPDC_SUBMIT_BALANCE: every black or white pixel of the rectangle
+ *    which was pushed more often to the other side than to the one it shows.
+ *    One step each; nothing changes its colour. Shown black and then white,
+ *    with a balancing submit after each, the whole panel is paid back.
+ *
+ * The driver only counts; when to push and when to balance is the program's
+ * choice. The counts are lost when the pipe is disabled.
+ *
+ * Such a submit changes what the controller believes, which is possible only
+ * at rest: it fails with EBUSY unless nothing runs or waits. It exists from
+ * interface version 2, and fails with EOPNOTSUPP where the controller's buffer
+ * format does not allow it.
+ *
  * Completion
  *
  * Every submit which returns 0 yields exactly one DRM_MXC_EPDC_EVENT_UPDATE_DONE
@@ -61,7 +89,7 @@ extern "C" {
 #endif
 
 /* raised when something is added which a program has to know about */
-#define DRM_MXC_EPDC_INTERFACE_VERSION	1
+#define DRM_MXC_EPDC_INTERFACE_VERSION	2
 
 #define DRM_MXC_EPDC_QUERY		0x00
 #define DRM_MXC_EPDC_SUBMIT		0x01
@@ -79,6 +107,10 @@ extern "C" {
 /* drm_mxc_epdc_submit.update_mode */
 #define DRM_MXC_EPDC_UPDATE_PARTIAL	0	/* drive the pixels which changed */
 #define DRM_MXC_EPDC_UPDATE_FULL	1	/* drive every pixel */
+
+/* drm_mxc_epdc_submit.flags: not both */
+#define DRM_MXC_EPDC_SUBMIT_PUSH	(1 << 0)
+#define DRM_MXC_EPDC_SUBMIT_BALANCE	(1 << 1)
 
 /**
  * struct drm_mxc_epdc_query - what the controller and the waveform can do
@@ -127,13 +159,14 @@ struct drm_mxc_epdc_query {
  * @height: not zero
  * @waveform_mode: a mode number, or DRM_MXC_EPDC_WAVEFORM_AUTO
  * @update_mode: DRM_MXC_EPDC_UPDATE_PARTIAL or DRM_MXC_EPDC_UPDATE_FULL
- * @flags: none defined, zero
+ * @flags: 0, DRM_MXC_EPDC_SUBMIT_PUSH or DRM_MXC_EPDC_SUBMIT_BALANCE
  * @reserved: zero
  *
  * Errors: EINVAL for a bad field, ENOENT for an unknown framebuffer, EACCES
  * without being master, ENODEV while the pipe is disabled or suspended, EBUSY
- * with max_pending updates outstanding or no room for another event (read the
- * events), EIO after the controller failed (disable and enable the pipe to try
+ * with max_pending updates outstanding, no room for another event (read the
+ * events), or a flag while anything runs or waits, EOPNOTSUPP for a flag the
+ * controller cannot do, EIO after the controller failed (disable and enable the pipe to try
  * again), ENOMEM.
  */
 struct drm_mxc_epdc_submit {

@@ -213,6 +213,9 @@ static void mxc_epdc_pipe_enable(struct drm_simple_display_pipe *pipe,
 				   &priv->working_buffer_phys,
 				   GFP_DMA | GFP_KERNEL);
 	priv->staging = vzalloc(m->hdisplay * m->vdisplay);
+	/* without these two, submits cannot push */
+	priv->push = vzalloc(m->hdisplay * m->vdisplay);
+	priv->push_line = vzalloc(m->hdisplay);
 
 	if (priv->working_buffer_virt && priv->epdc_mem_virt && priv->staging) {
 		struct drm_rect clip;
@@ -252,6 +255,10 @@ static void mxc_epdc_pipe_disable(struct drm_simple_display_pipe *pipe)
 
 	vfree(priv->staging);
 	priv->staging = NULL;
+	vfree(priv->push);
+	priv->push = NULL;
+	vfree(priv->push_line);
+	priv->push_line = NULL;
 
 	if (priv->epdc_mem_virt) {
 		dma_free_wc(priv->drm.dev, priv->epdc_mem_width * priv->epdc_mem_height,

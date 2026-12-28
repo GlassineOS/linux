@@ -1023,12 +1023,131 @@ static int epdc_alloc_req(struct mxc_epdc *priv, const struct drm_rect *rect,
 }
 
 /*
+ * Pushing, see include/uapi/drm/mxc_epdc_drm.h. The controller's buffer holds
+ * per pixel: bits 0-4 where it was, 5-9 where it is, 10-15 its LUT. Telling it
+ * a black pixel is white (or the other way round) makes the next partial update
+ * drive it all the way.
+ */
+static int push_limit = 8;
+module_param(push_limit, int, 0644);
+MODULE_PARM_DESC(push_limit,
+		 "most pushes of a pixel to one side beyond the other (0-60)");
+
+#define EPDC_WB_LUT		0xfc00
+#define EPDC_WB_STATE(v)	((v) << 5 | (v))
+#define EPDC_WB_WHITE		30
+
+/*
+ * Decide for one pixel which shows "value" next, and count it: is it to be
+ * driven there from the other end? "balance": only to pay an earlier push back.
+ */
+bool mxc_epdc_push_pixel(s8 *rec, u8 value, bool balance, int limit)
+{
+	int moved = *rec & 1, net = *rec >> 1;
+	int dir = value ? 1 : -1;
+
+	if (value != 0 && value != 0xf0) {
+		/* a grey is driven anyway, when it changes */
+		if (!balance)
+			*rec = net * 2;
+		return false;
+	}
+	if (balance) {
+		if (net * dir >= 0)
+			return false;
+	} else {
+		if (!moved)
+			return false;
+		moved = 0;
+		if (abs(net + dir) > limit) {
+			*rec = net * 2;
+			return false;
+		}
+	}
+	*rec = (net + dir) * 2 + moved;
+	return true;
+}
+
+/* nothing runs: the buffer is the driver's to change */
+static void epdc_push(struct mxc_epdc *priv, const struct drm_rect *r,
+		      bool balance)
+{
+	u16 *wb = (u16 *)priv->working_buffer_virt;
+	int limit = clamp(READ_ONCE(push_limit), 0, 60);
+	int x, y;
+
+	for (y = r->y1; y < r->y2; y++) {
+		size_t row = (size_t)y * priv->epdc_mem_width;
+
+		for (x = r->x1; x < r->x2; x++) {
+			u8 value = priv->staging[row + x];
+
+			if (!mxc_epdc_push_pixel(&priv->push[row + x], value,
+						 balance, limit))
+				continue;
+			wb[row + x] = (wb[row + x] & EPDC_WB_LUT) |
+				      EPDC_WB_STATE(value ? 0 : EPDC_WB_WHITE);
+		}
+	}
+}
+
+/* only the format with 5 bit states and staging in 16 grey steps */
+static bool epdc_can_push(struct mxc_epdc *priv)
+{
+	return priv->push && priv->push_line && priv->working_buffer_virt &&
+	       priv->rev < 30 &&
+	       priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P5N;
+}
+
+static void epdc_convert(struct mxc_epdc *priv, struct drm_rect *area,
+			 void *vaddr, int pitch)
+{
+	if (priv->rev < 30 || priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P4N)
+		epdc_from_rgb_clear_lower_nibble(area, vaddr, pitch,
+						 priv->staging,
+						 priv->epdc_mem_width);
+	else
+		epdc_from_rgb_shift(area, vaddr, pitch, priv->staging,
+				    priv->epdc_mem_width);
+}
+
+/*
+ * The content into staging, noting what changed: a partial update which is not
+ * GC16 leaves it to be pushed, any other drives it fully.
+ */
+static void epdc_convert_noting(struct mxc_epdc *priv,
+				const struct drm_rect *clip, void *vaddr,
+				int pitch, bool fully)
+{
+	int y, x, w = drm_rect_width(clip);
+
+	for (y = clip->y1; y < clip->y2; y++) {
+		struct drm_rect row = *clip;
+		size_t offs = (size_t)y * priv->epdc_mem_width + clip->x1;
+
+		row.y1 = y;
+		row.y2 = y + 1;
+		memcpy(priv->push_line, priv->staging + offs, w);
+		epdc_convert(priv, &row, vaddr, pitch);
+		for (x = 0; x < w; x++) {
+			if (priv->push_line[x] == priv->staging[offs + x])
+				continue;
+			if (fully)
+				priv->push[offs + x] &= ~1;
+			else
+				priv->push[offs + x] |= 1;
+		}
+	}
+}
+
+/*
  * Queue one update; the content of "clip" is copied before this returns. With
  * "file", it gets an event if and only if this returns 0.
  */
 int mxc_epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
 			  int pitch, void *vaddr, u32 waveform_mode,
-			  u32 update_mode, struct drm_file *file, u64 cookie)
+			  u32 update_mode, struct drm_file *file, u64 cookie,
+			  u32 flags)
 {
 	struct update_desc_list *upd_desc;
 	struct drm_rect area = *clip;
@@ -1053,6 +1172,18 @@ int mxc_epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
 		goto out;
 	}
 
+	if (flags) {
+		if (!epdc_can_push(priv)) {
+			ret = -EOPNOTSUPP;
+			goto out;
+		}
+		/* the buffer may only be changed at rest */
+		if (!epdc_is_idle(priv)) {
+			ret = -EBUSY;
+			goto out;
+		}
+	}
+
 	upd_desc = kzalloc(sizeof(*upd_desc), GFP_KERNEL);
 	if (!upd_desc) {
 		ret = -ENOMEM;
@@ -1067,13 +1198,16 @@ int mxc_epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
 		}
 	}
 
-	if (priv->rev < 30 || priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P4N)
-		epdc_from_rgb_clear_lower_nibble(&area, vaddr, pitch,
-						 priv->staging,
-						 priv->epdc_mem_width);
+	if (epdc_can_push(priv))
+		epdc_convert_noting(priv, clip, vaddr, pitch,
+				    update_mode == UPDATE_MODE_FULL ||
+				    /* what this one changes it drives */
+				    flags & DRM_MXC_EPDC_SUBMIT_PUSH ||
+				    waveform_mode == priv->wv_modes.mode_gc16);
 	else
-		epdc_from_rgb_shift(&area, vaddr, pitch, priv->staging,
-				    priv->epdc_mem_width);
+		epdc_convert(priv, &area, vaddr, pitch);
+	if (flags)
+		epdc_push(priv, clip, flags & DRM_MXC_EPDC_SUBMIT_BALANCE);
 
 	upd_desc->upd_data.update_region = *clip;
 	upd_desc->upd_data.waveform_mode = waveform_mode;
@@ -1109,7 +1243,7 @@ int mxc_epdc_send_single_update(struct drm_rect *clip, int pitch, void *vaddr,
 {
 	return mxc_epdc_queue_update(priv, clip, pitch, vaddr,
 				     WAVEFORM_MODE_AUTO, UPDATE_MODE_PARTIAL,
-				     NULL, 0);
+				     NULL, 0, 0);
 }
 
 static void epdc_intr_work_func(struct work_struct *work)

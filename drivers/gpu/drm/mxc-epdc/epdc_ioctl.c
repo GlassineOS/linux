@@ -33,7 +33,11 @@ int mxc_epdc_check_submit(struct mxc_epdc *priv,
 	u32 width = priv->timing.hactive.typ;
 	u32 height = priv->timing.vactive.typ;
 
-	if (args->flags || args->reserved[0] || args->reserved[1])
+	if ((args->flags & ~(DRM_MXC_EPDC_SUBMIT_PUSH |
+			     DRM_MXC_EPDC_SUBMIT_BALANCE)) ||
+	    args->flags == (DRM_MXC_EPDC_SUBMIT_PUSH |
+			    DRM_MXC_EPDC_SUBMIT_BALANCE) ||
+	    args->reserved[0] || args->reserved[1])
 		return -EINVAL;
 
 	if (args->update_mode != DRM_MXC_EPDC_UPDATE_PARTIAL &&
@@ -156,7 +160,7 @@ static int mxc_epdc_submit_ioctl(struct drm_device *drm, void *data,
 					    gem->vaddr + fb->offsets[0],
 					    args->waveform_mode,
 					    args->update_mode,
-					    file, args->cookie);
+					    file, args->cookie, args->flags);
 	}
 
 	drm_framebuffer_put(fb);
