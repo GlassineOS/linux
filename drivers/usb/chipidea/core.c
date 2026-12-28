@@ -1406,18 +1406,10 @@ static int ci_suspend(struct device *dev)
 	return 0;
 }
 
-static int ci_resume(struct device *dev)
+static int __ci_resume(struct device *dev, bool power_lost)
 {
 	struct ci_hdrc *ci = dev_get_drvdata(dev);
-	bool power_lost;
 	int ret;
-
-	/* Since ASYNCLISTADDR (host mode) and ENDPTLISTADDR (device
-	 * mode) share the same register address. We can check if
-	 * controller resume from power lost based on this address
-	 * due to this register will be reset after power lost.
-	 */
-	power_lost = !hw_read(ci, OP_ENDPTLISTADDR, ~0);
 
 	if (device_may_wakeup(dev))
 		disable_irq_wake(ci->irq);
@@ -1446,6 +1438,27 @@ static int ci_resume(struct device *dev)
 	}
 
 	return ret;
+}
+
+static int ci_resume(struct device *dev)
+{
+	struct ci_hdrc *ci = dev_get_drvdata(dev);
+
+	/* Since ASYNCLISTADDR (host mode) and ENDPTLISTADDR (device
+	 * mode) share the same register address. We can check if
+	 * controller resume from power lost based on this address
+	 * due to this register will be reset after power lost.
+	 */
+	return __ci_resume(dev, !hw_read(ci, OP_ENDPTLISTADDR, ~0));
+}
+
+/*
+ * After hibernation that address says nothing: the kernel which loaded the
+ * image has set up the controller for itself, and its suspend has written there.
+ */
+static int ci_restore(struct device *dev)
+{
+	return __ci_resume(dev, true);
 }
 #endif /* CONFIG_PM_SLEEP */
 
@@ -1476,7 +1489,12 @@ static int ci_runtime_resume(struct device *dev)
 
 #endif /* CONFIG_PM */
 static const struct dev_pm_ops ci_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(ci_suspend, ci_resume)
+	.suspend = pm_sleep_ptr(ci_suspend),
+	.resume = pm_sleep_ptr(ci_resume),
+	.freeze = pm_sleep_ptr(ci_suspend),
+	.thaw = pm_sleep_ptr(ci_resume),
+	.poweroff = pm_sleep_ptr(ci_suspend),
+	.restore = pm_sleep_ptr(ci_restore),
 	SET_RUNTIME_PM_OPS(ci_runtime_suspend, ci_runtime_resume, NULL)
 };
 

@@ -352,6 +352,13 @@ static void t_push_counts(struct kunit *test)
 		mxc_epdc_push_pixel(&rec, 0, false, 8);
 	}
 	KUNIT_EXPECT_EQ(test, rec >> 1, -8);
+	/* from there on evenly, once each time it moved */
+	rec |= 1;
+	KUNIT_EXPECT_EQ(test, mxc_epdc_push_pixel(&rec, 0, false, 8),
+			MXC_EPDC_PUSH_EVEN);
+	KUNIT_EXPECT_EQ(test, mxc_epdc_push_pixel(&rec, 0, false, 8),
+			MXC_EPDC_PUSH_NONE);
+	KUNIT_EXPECT_EQ(test, rec, -16);
 	for (i = 0; i < 100; i++)
 		mxc_epdc_push_pixel(&rec, 0xf0, true, 8);
 	KUNIT_EXPECT_EQ(test, rec >> 1, 0);
@@ -369,6 +376,7 @@ static void t_finish(struct t_ctx *t)
 
 static void t_push_needs_rest(struct kunit *test)
 {
+	struct mxc_epdc_push_stats st;
 	struct t_ctx *t = test->priv;
 	u16 *wb;
 
@@ -402,6 +410,40 @@ static void t_push_needs_rest(struct kunit *test)
 	/* outside the rectangle nothing changes */
 	KUNIT_EXPECT_EQ(test, wb[8], 0);
 	t_finish(t);
+
+	/* at the limit: as if from the grey next to it */
+	t->priv->push[0] = 8 * 2 | 1;
+	wb[0] = 0x0400 | 30 << 5 | 30;
+	KUNIT_ASSERT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, GC16, PART, 5), 0);
+	KUNIT_EXPECT_EQ(test, wb[0], 0x0400 | 28 << 5 | 28);
+	KUNIT_EXPECT_EQ(test, t->priv->push[0], 8 * 2);
+	t_finish(t);
+
+	/* a flash clears what it does not change, too; a DU over it does not */
+	t->flags = 0;
+	t->priv->push[0] = 2 * 2 | 1;
+	KUNIT_ASSERT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, DU, PART, 6), 0);
+	KUNIT_EXPECT_EQ(test, t->priv->push[0], 2 * 2 | 1);
+	t_finish(t);
+	KUNIT_ASSERT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, GC16, FULL, 7), 0);
+	KUNIT_EXPECT_EQ(test, t->priv->push[0], 2 * 2);
+	t_finish(t);
+
+	/* the counts: a white at the limit, a white far from it, a grey */
+	t->priv->push[0] = 8 * 2;
+	t->priv->staging[0] = 0xf0;
+	t->priv->push[1] = -8 * 2;
+	t->priv->staging[1] = 0xf0;
+	t->priv->push[2] = 12 * 2 | 1;
+	t->priv->staging[2] = 0x80;
+	mutex_lock(&t->priv->queue_mutex);
+	mxc_epdc_push_stats(t->priv, 3, &st);
+	mutex_unlock(&t->priv->queue_mutex);
+	KUNIT_EXPECT_EQ(test, st.white_even, 1);
+	KUNIT_EXPECT_EQ(test, st.black_even, 0);
+	KUNIT_EXPECT_EQ(test, st.moved, 1);
+	KUNIT_EXPECT_EQ(test, st.net[8], 2);
+	KUNIT_EXPECT_EQ(test, st.net[9], 1);
 
 	t->priv->working_buffer_virt = NULL;
 }
