@@ -48,6 +48,7 @@ struct ektf2127_ts {
 	struct gpio_desc *power_gpios;
 	struct touchscreen_properties prop;
 	int status_shift;
+	unsigned int max_touches;
 };
 
 struct ektf2127_i2c_chip_data {
@@ -82,11 +83,11 @@ static void ektf2127_report_event(struct ektf2127_ts *ts, const u8 *buf)
 	unsigned int touch_count, i;
 
 	touch_count = buf[1] & 0x07;
-	if (touch_count > EKTF2127_MAX_TOUCHES) {
+	if (touch_count > ts->max_touches) {
 		dev_err(&ts->client->dev,
-			"Too many touches %d > %d\n",
-			touch_count, EKTF2127_MAX_TOUCHES);
-		touch_count = EKTF2127_MAX_TOUCHES;
+			"Too many touches %u > %u\n",
+			touch_count, ts->max_touches);
+		touch_count = ts->max_touches;
 	}
 
 	ektf2127_parse_coordinates(buf, touch_count, touches);
@@ -309,8 +310,9 @@ static int ektf2127_probe(struct i2c_client *client)
 		return dev_err_probe(&client->dev, -EINVAL, "missing chip data\n");
 
 	ts->status_shift = chip_data->status_shift;
+	ts->max_touches = chip_data->max_touches;
 
-	error = input_mt_init_slots(input, chip_data->max_touches,
+	error = input_mt_init_slots(input, ts->max_touches,
 				    INPUT_MT_DIRECT |
 					INPUT_MT_DROP_UNUSED |
 					INPUT_MT_TRACK);
