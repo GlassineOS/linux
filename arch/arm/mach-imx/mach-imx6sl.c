@@ -47,8 +47,10 @@ static void __init imx6sl_init_machine(void)
 {
 	of_platform_default_populate(NULL, NULL, NULL);
 
-	if (cpu_is_imx6sl())
+	if (cpu_is_imx6sl()) {
 		imx6sl_fec_init();
+		imx6sl_hibernate_init();
+	}
 	imx_anatop_init();
 	imx6sl_pm_init();
 }
