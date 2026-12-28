@@ -57,7 +57,8 @@
  *    fully, and which are black or white now (what this submit changes is
  *    not pushed: its own waveform drives that). A pixel gets at most a fixed
  *    number more pushes to one side than to the other (module parameter
- *    push_limit); past that it is left alone.
+ *    push_limit); past that it is driven to the other end and back instead,
+ *    which is next to even and clears it as well, but can be seen.
  *  - DRM_MXC_EPDC_SUBMIT_BALANCE: every black or white pixel of the rectangle
  *    which was pushed more often to the other side than to the one it shows.
  *    One step each; nothing changes its colour. Shown black and then white,

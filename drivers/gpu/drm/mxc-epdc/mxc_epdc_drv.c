@@ -353,8 +353,8 @@ static int mxc_epdc_push_show(struct seq_file *m, void *unused)
 	mxc_epdc_push_stats(priv, priv->push_pixels, &st);
 	mutex_unlock(&priv->queue_mutex);
 
-	seq_printf(m, "moved %u\nleft alone: white %u black %u\nnet",
-		   st.moved, st.white_left, st.black_left);
+	seq_printf(m, "moved %u\nat the limit: white %u black %u\nnet",
+		   st.moved, st.white_even, st.black_even);
 	for (int i = 0; i < MXC_EPDC_PUSH_STEPS; i++)
 		seq_printf(m, " %u", st.net[i]);
 	seq_putc(m, '\n');

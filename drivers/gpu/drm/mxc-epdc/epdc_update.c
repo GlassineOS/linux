@@ -1070,12 +1070,16 @@ MODULE_PARM_DESC(push_limit,
 #define EPDC_WB_LUT		0xfc00
 #define EPDC_WB_STATE(v)	((v) << 5 | (v))
 #define EPDC_WB_WHITE		30
+#define EPDC_WB_GREY_STEP	2
 
 /*
  * Decide for one pixel which shows "value" next, and count it: is it to be
  * driven there from the other end? "balance": only to pay an earlier push back.
+ * At the limit it is driven as if it came from the grey next to it: to the other
+ * end and back, which clears it as well and is next to even, but shows.
  */
-bool mxc_epdc_push_pixel(s8 *rec, u8 value, bool balance, int limit)
+enum mxc_epdc_push mxc_epdc_push_pixel(s8 *rec, u8 value, bool balance,
+				       int limit)
 {
 	int moved = *rec & 1, net = *rec >> 1;
 	int dir = value ? 1 : -1;
@@ -1084,22 +1088,22 @@ bool mxc_epdc_push_pixel(s8 *rec, u8 value, bool balance, int limit)
 		/* a grey is driven anyway, when it changes */
 		if (!balance)
 			*rec = net * 2;
-		return false;
+		return MXC_EPDC_PUSH_NONE;
 	}
 	if (balance) {
 		if (net * dir >= 0)
-			return false;
+			return MXC_EPDC_PUSH_NONE;
 	} else {
 		if (!moved)
-			return false;
+			return MXC_EPDC_PUSH_NONE;
 		moved = 0;
 		if (abs(net + dir) > limit) {
 			*rec = net * 2;
-			return false;
+			return limit ? MXC_EPDC_PUSH_EVEN : MXC_EPDC_PUSH_NONE;
 		}
 	}
 	*rec = (net + dir) * 2 + moved;
-	return true;
+	return MXC_EPDC_PUSH_ACROSS;
 }
 
 /* nothing runs: the buffer is the driver's to change */
@@ -1114,7 +1118,8 @@ static void epdc_push(struct mxc_epdc *priv, const struct drm_rect *r,
 		size_t row = (size_t)y * priv->epdc_mem_width;
 
 		for (x = r->x1; x < r->x2; x++) {
-			u8 value;
+			enum mxc_epdc_push how;
+			u8 value, from;
 
 			/* nothing moved, or nothing to pay back: no change */
 			while (x + 4 <= r->x2 &&
@@ -1125,18 +1130,23 @@ static void epdc_push(struct mxc_epdc *priv, const struct drm_rect *r,
 				break;
 			value = priv->staging[row + x];
 
-			if (!mxc_epdc_push_pixel(&priv->push[row + x], value,
-						 balance, limit))
+			how = mxc_epdc_push_pixel(&priv->push[row + x], value,
+						  balance, limit);
+			if (how == MXC_EPDC_PUSH_NONE)
 				continue;
+			from = value ? 0 : EPDC_WB_WHITE;
+			if (how == MXC_EPDC_PUSH_EVEN)
+				from = value ? EPDC_WB_WHITE - EPDC_WB_GREY_STEP :
+					       EPDC_WB_GREY_STEP;
 			wb[row + x] = (wb[row + x] & EPDC_WB_LUT) |
-				      EPDC_WB_STATE(value ? 0 : EPDC_WB_WHITE);
+				      EPDC_WB_STATE(from);
 		}
 	}
 }
 
 /*
- * What the counts say, for debugfs: "left alone" are the pixels which show black
- * or white and which push_limit keeps from being pushed further to that side.
+ * What the counts say, for debugfs: "at the limit" are the pixels which show
+ * black or white and are driven evenly, no longer pushed, to that side.
  */
 void mxc_epdc_push_stats(struct mxc_epdc *priv, size_t pixels,
 			 struct mxc_epdc_push_stats *st)
@@ -1154,9 +1164,9 @@ void mxc_epdc_push_stats(struct mxc_epdc *priv, size_t pixels,
 		st->moved += priv->push[i] & 1;
 		st->net[min(abs(net), MXC_EPDC_PUSH_STEPS - 1)]++;
 		if (value == 0xf0 && net >= limit)
-			st->white_left++;
+			st->white_even++;
 		else if (!value && net <= -limit)
-			st->black_left++;
+			st->black_even++;
 	}
 }
 

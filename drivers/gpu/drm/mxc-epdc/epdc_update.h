@@ -10,7 +10,15 @@ int mxc_epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
 			  int pitch, int cpp, void *vaddr, u32 waveform_mode,
 			  u32 update_mode, struct drm_file *file, u64 cookie,
 			  u32 flags);
-bool mxc_epdc_push_pixel(s8 *rec, u8 value, bool balance, int limit);
+
+enum mxc_epdc_push {
+	MXC_EPDC_PUSH_NONE,
+	MXC_EPDC_PUSH_ACROSS,	/* from the other end, one-sided */
+	MXC_EPDC_PUSH_EVEN,	/* to the other end and back */
+};
+
+enum mxc_epdc_push mxc_epdc_push_pixel(s8 *rec, u8 value, bool balance,
+				       int limit);
 int mxc_epdc_max_running(struct mxc_epdc *priv);
 
 void mxc_epdc_fini_update(struct mxc_epdc *priv);
@@ -18,7 +26,7 @@ void mxc_epdc_fini_update(struct mxc_epdc *priv);
 #define MXC_EPDC_PUSH_STEPS	10
 
 struct mxc_epdc_push_stats {
-	u32 moved, white_left, black_left;
+	u32 moved, white_even, black_even;
 	u32 net[MXC_EPDC_PUSH_STEPS];	/* by pushes to one side; last: or more */
 };
 
