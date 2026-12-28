@@ -210,6 +210,7 @@ static int ntxec_probe(struct i2c_client *client)
 		/* the board's clock is the PMIC's */
 		subdevs = ntxec_subdev_pwm;
 		n_subdevs = ARRAY_SIZE(ntxec_subdev_pwm);
+		ec->has_homepad = true;
 		ntxec_homepad_init(ec);
 		break;
 	case NTXEC_VERSION_TOLINO_SHINE2:
@@ -282,6 +283,21 @@ static void ntxec_remove(struct i2c_client *client)
 	}
 }
 
+/* hibernation ends with a start through the bootloader, like a probe */
+static int ntxec_restore(struct device *dev)
+{
+	struct ntxec *ec = dev_get_drvdata(dev);
+
+	if (ec->has_homepad)
+		ntxec_homepad_init(ec);
+
+	return 0;
+}
+
+static const struct dev_pm_ops ntxec_pm_ops = {
+	.restore = pm_sleep_ptr(ntxec_restore),
+};
+
 static const struct of_device_id of_ntxec_match_table[] = {
 	{ .compatible = "netronix,ntxec", },
 	{}
@@ -292,6 +308,7 @@ static struct i2c_driver ntxec_driver = {
 	.driver = {
 		.name = "ntxec",
 		.of_match_table = of_ntxec_match_table,
+		.pm = pm_sleep_ptr(&ntxec_pm_ops),
 	},
 	.probe = ntxec_probe,
 	.remove = ntxec_remove,

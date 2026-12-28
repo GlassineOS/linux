@@ -269,9 +269,38 @@ static int __maybe_unused rn5t618_i2c_resume(struct device *dev)
 	return 0;
 }
 
-static SIMPLE_DEV_PM_OPS(rn5t618_i2c_dev_pm_ops,
-			rn5t618_i2c_suspend,
-			rn5t618_i2c_resume);
+/*
+ * After hibernation the chip has been off and the resuming kernel has masked
+ * its interrupts, while the register cache still holds the masks in use.
+ */
+static int __maybe_unused rn5t618_i2c_restore(struct device *dev)
+{
+	static const unsigned int regs[] = { RN5T618_EN_ADCIR3, RN5T618_INTEN };
+	struct rn5t618 *priv = dev_get_drvdata(dev);
+
+	for (int i = 0; priv->irq && i < ARRAY_SIZE(regs); i++) {
+		unsigned int mask;
+		int ret = regmap_read(priv->regmap, regs[i], &mask);
+
+		if (!ret)
+			ret = regmap_write(priv->regmap, regs[i], mask);
+		if (ret)
+			dev_err(dev, "Failed to restore an interrupt mask: %d\n", ret);
+	}
+
+	return rn5t618_i2c_resume(dev);
+}
+
+static const struct dev_pm_ops __maybe_unused rn5t618_i2c_dev_pm_ops = {
+#ifdef CONFIG_PM_SLEEP
+	.suspend = rn5t618_i2c_suspend,
+	.resume = rn5t618_i2c_resume,
+	.freeze = rn5t618_i2c_suspend,
+	.thaw = rn5t618_i2c_resume,
+	.poweroff = rn5t618_i2c_suspend,
+	.restore = rn5t618_i2c_restore,
+#endif
+};
 
 static struct i2c_driver rn5t618_i2c_driver = {
 	.driver = {
