@@ -166,11 +166,6 @@
 		touchscreen-inverted-x;
 		touchscreen-swapped-x-y;
 	};
-
-	accelerometer@1d {
-		compatible = "fsl,mma8652";
-		reg = <0x1d>;
-	};
 };
 
 &i2c2 {
