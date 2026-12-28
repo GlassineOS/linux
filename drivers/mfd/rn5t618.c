@@ -224,11 +224,10 @@ static int rn5t618_i2c_probe(struct i2c_client *i2c)
 	rn5t618_restart_handler.notifier_call = rn5t618_restart;
 	/*
 	 * Restarting through the PMIC cuts the power, and with it registers
-	 * a bootloader reads the restart reason from. Where the PMIC is not
-	 * the system's power controller, let the SoC's watchdog (128) do it.
+	 * a bootloader reads the restart reason from: let the SoC's watchdog
+	 * (128) do it, also where the PMIC switches the system off.
 	 */
-	rn5t618_restart_handler.priority =
-		of_device_is_system_power_controller(i2c->dev.of_node) ? 192 : 64;
+	rn5t618_restart_handler.priority = 64;
 
 	ret = register_restart_handler(&rn5t618_restart_handler);
 	if (ret) {
