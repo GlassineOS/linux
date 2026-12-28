@@ -8,7 +8,9 @@ int mxc_epdc_init_update(struct mxc_epdc *priv);
 void mxc_epdc_flush_updates(struct mxc_epdc *priv);
 int mxc_epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
 			  int pitch, void *vaddr, u32 waveform_mode,
-			  u32 update_mode, struct drm_file *file, u64 cookie);
+			  u32 update_mode, struct drm_file *file, u64 cookie,
+			  u32 flags);
+bool mxc_epdc_push_pixel(s8 *rec, u8 value, bool balance, int limit);
 int mxc_epdc_max_running(struct mxc_epdc *priv);
 
 void mxc_epdc_fini_update(struct mxc_epdc *priv);

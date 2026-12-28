@@ -39,6 +39,7 @@ struct t_ctx {
 	struct mxc_epdc *priv;
 	struct drm_file *file;
 	u32 *fb;		/* TW * TH XRGB8888 */
+	u32 flags;		/* of the next submits */
 	struct t_supply supply[T_SUPPLIES];
 	struct regulator_desc desc[T_SUPPLIES];
 };
@@ -289,7 +290,7 @@ static int t_submit(struct t_ctx *t, int x1, int y1, int x2, int y2,
 			t->fb[y * TW + x] = gray * 0x010101;
 
 	ret = mxc_epdc_queue_update(t->priv, &r, TW * 4, t->fb, wf, mode,
-				    t->file, cookie);
+				    t->file, cookie, t->flags);
 	t_settle(t);
 	return ret;
 }
@@ -323,6 +324,87 @@ static int t_lut(struct t_ctx *t)
 #define AUTO	WAVEFORM_MODE_AUTO
 #define PART	UPDATE_MODE_PARTIAL
 #define FULL	UPDATE_MODE_FULL
+
+static void t_push_counts(struct kunit *test)
+{
+	s8 rec = 0;
+	int i;
+
+	/* nothing moved: nothing to push, nothing to pay back */
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_push_pixel(&rec, 0xf0, false, 8));
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_push_pixel(&rec, 0, true, 8));
+	/* moved to white: once */
+	rec = 1;
+	KUNIT_EXPECT_TRUE(test, mxc_epdc_push_pixel(&rec, 0xf0, false, 8));
+	KUNIT_EXPECT_EQ(test, rec, 2);
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_push_pixel(&rec, 0xf0, false, 8));
+	/* paid back at black, not at white */
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_push_pixel(&rec, 0xf0, true, 8));
+	KUNIT_EXPECT_TRUE(test, mxc_epdc_push_pixel(&rec, 0, true, 8));
+	KUNIT_EXPECT_EQ(test, rec, 0);
+	/* a grey is not pushed */
+	rec = 1;
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_push_pixel(&rec, 0x80, false, 8));
+	KUNIT_EXPECT_EQ(test, rec, 0);
+	/* never further from even than the limit, to either side */
+	for (i = 0; i < 100; i++) {
+		rec |= 1;
+		mxc_epdc_push_pixel(&rec, 0, false, 8);
+	}
+	KUNIT_EXPECT_EQ(test, rec >> 1, -8);
+	for (i = 0; i < 100; i++)
+		mxc_epdc_push_pixel(&rec, 0xf0, true, 8);
+	KUNIT_EXPECT_EQ(test, rec >> 1, 0);
+}
+
+/* run the update just submitted to its end */
+static void t_finish(struct t_ctx *t)
+{
+	int lut = t->priv->cur_update->lut_num;
+
+	t_wb_done(t, NULL, 0, false);
+	t_lut_done(t, lut);
+	t_drop_events(t);
+}
+
+static void t_push_needs_rest(struct kunit *test)
+{
+	struct t_ctx *t = test->priv;
+	u16 *wb;
+
+	/* the format of the test's other cases cannot push */
+	t->flags = DRM_MXC_EPDC_SUBMIT_PUSH;
+	KUNIT_EXPECT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, DU, PART, 1),
+			-EOPNOTSUPP);
+
+	t->priv->buf_pix_fmt = EPDC_FORMAT_BUF_PIXEL_FORMAT_P5N;
+	t->priv->push = kunit_kzalloc(test, TW * TH, GFP_KERNEL);
+	t->priv->push_line = kunit_kzalloc(test, TW, GFP_KERNEL);
+	wb = kunit_kzalloc(test, TW * TH * 2, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, t->priv->push);
+	KUNIT_ASSERT_NOT_NULL(test, t->priv->push_line);
+	KUNIT_ASSERT_NOT_NULL(test, wb);
+	t->priv->working_buffer_virt = (void *)wb;
+
+	t->flags = 0;
+	KUNIT_ASSERT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, DU, PART, 2), 0);
+	KUNIT_EXPECT_EQ(test, t->priv->push[0], 1);
+	t->flags = DRM_MXC_EPDC_SUBMIT_PUSH;
+	KUNIT_EXPECT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, GC16, PART, 3),
+			-EBUSY);
+	t_finish(t);
+
+	wb[0] = 0x0400 | 30 << 5 | 30;
+	KUNIT_ASSERT_EQ(test, t_submit(t, 0, 0, 8, 8, 0xff, GC16, PART, 4), 0);
+	/* white is told to be black; the LUT bits stay */
+	KUNIT_EXPECT_EQ(test, wb[0], 0x0400);
+	KUNIT_EXPECT_EQ(test, t->priv->push[0], 2);
+	/* outside the rectangle nothing changes */
+	KUNIT_EXPECT_EQ(test, wb[8], 0);
+	t_finish(t);
+
+	t->priv->working_buffer_virt = NULL;
+}
 
 static void t_one_event_when_the_lut_is_done(struct kunit *test)
 {
@@ -726,7 +808,8 @@ static void t_submit_fields(struct kunit *test)
 } while (0)
 
 	KUNIT_EXPECT_EQ(test, mxc_epdc_check_submit(t->priv, &good), 0);
-	BAD(flags, 1);
+	BAD(flags, 4);
+	BAD(flags, DRM_MXC_EPDC_SUBMIT_PUSH | DRM_MXC_EPDC_SUBMIT_BALANCE);
 	BAD(reserved[0], 1);
 	BAD(reserved[1], 1);
 	BAD(update_mode, 2);
@@ -968,6 +1051,8 @@ static void t_random_updates(struct kunit *test)
 }
 
 static struct kunit_case t_cases[] = {
+	KUNIT_CASE(t_push_counts),
+	KUNIT_CASE(t_push_needs_rest),
 	KUNIT_CASE(t_one_event_when_the_lut_is_done),
 	KUNIT_CASE(t_hw_buffer_waits_for_the_working_buffer),
 	KUNIT_CASE(t_waiting_updates_merge),

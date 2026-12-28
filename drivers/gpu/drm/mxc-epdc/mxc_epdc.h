@@ -151,6 +151,13 @@ struct mxc_epdc {
 	bool failed;		/* until the pipe is enabled again */
 
 	u8 *staging;		/* newest content; epdc_mem lags behind */
+	/*
+	 * Per pixel, for DRM_MXC_EPDC_SUBMIT_PUSH: bit 0 moved since it was
+	 * last driven fully, the rest the pushes to white minus those to
+	 * black. push_line holds one row of staging. NULL: no pushing.
+	 */
+	s8 *push;
+	u8 *push_line;
 	u64 next_seq;
 	u64 luts_busy;
 	/*
