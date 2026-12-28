@@ -27,10 +27,15 @@
 #define NTXEC_REG_POWEROFF	0x50
 #define NTXEC_REG_POWERKEEP	0x70
 #define NTXEC_REG_RESET		0x90
+#define NTXEC_REG_HOMEPAD_SENS	0xac
+#define NTXEC_REG_HOMEPAD	0xc0
 
 #define NTXEC_POWEROFF_VALUE	0x0100
 #define NTXEC_POWERKEEP_VALUE	0x0800
 #define NTXEC_RESET_VALUE	0xff00
+#define NTXEC_HOMEPAD_SENS_VALUE	0x0500
+#define NTXEC_HOMEPAD_OFF	0x0000
+#define NTXEC_HOMEPAD_CALIBRATE	0x0300	/* on, with a new calibration */
 
 static struct i2c_client *poweroff_restart_client;
 
@@ -145,6 +150,28 @@ static const struct mfd_cell ntxec_subdev_pwm[] = {
 	{ .name = "ntxec-pwm" },
 };
 
+/*
+ * The home pad reports a touch on a GPIO of the SoC. It can come out of the
+ * bootloader reporting one all the time; switching it off first and then on
+ * with a calibration brings it back.
+ */
+static void ntxec_homepad_init(struct ntxec *ec)
+{
+	int res;
+
+	res = regmap_write(ec->regmap, NTXEC_REG_HOMEPAD, NTXEC_HOMEPAD_OFF);
+	msleep(200);
+	if (!res)
+		res = regmap_write(ec->regmap, NTXEC_REG_HOMEPAD_SENS,
+				   NTXEC_HOMEPAD_SENS_VALUE);
+	msleep(50);
+	if (!res)
+		res = regmap_write(ec->regmap, NTXEC_REG_HOMEPAD,
+				   NTXEC_HOMEPAD_CALIBRATE);
+	if (res)
+		dev_warn(ec->dev, "Failed to set up the home pad: %d\n", res);
+}
+
 static int ntxec_probe(struct i2c_client *client)
 {
 	struct ntxec *ec;
@@ -183,6 +210,7 @@ static int ntxec_probe(struct i2c_client *client)
 		/* the board's clock is the PMIC's */
 		subdevs = ntxec_subdev_pwm;
 		n_subdevs = ARRAY_SIZE(ntxec_subdev_pwm);
+		ntxec_homepad_init(ec);
 		break;
 	case NTXEC_VERSION_TOLINO_SHINE2:
 		subdevs = ntxec_subdev_pwm;

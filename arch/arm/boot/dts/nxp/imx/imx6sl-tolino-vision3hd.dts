@@ -77,6 +77,13 @@
 			linux,code = <KEY_BRIGHTNESS_CYCLE>;
 		};
 
+		key-home {
+			/* touch pad below the screen, read by the embedded controller */
+			label = "Home";
+			gpios = <&gpio3 24 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_HOMEPAGE>;
+		};
+
 		key-power {
 			label = "Power";
 			gpios = <&gpio5 8 GPIO_ACTIVE_LOW>;
@@ -165,11 +172,6 @@
 		touchscreen-size-y = <1920>;
 		touchscreen-inverted-x;
 		touchscreen-swapped-x-y;
-	};
-
-	accelerometer@1d {
-		compatible = "fsl,mma8652";
-		reg = <0x1d>;
 	};
 };
 
@@ -520,6 +522,7 @@
 			MX6SL_PAD_SD1_DAT1__GPIO5_IO08  0x110B0
 			MX6SL_PAD_SD1_DAT4__GPIO5_IO12  0x110B0
 			MX6SL_PAD_KEY_COL1__GPIO3_IO26  0x11030
+			MX6SL_PAD_KEY_COL0__GPIO3_IO24  0x1B0B0	/* pull-up */
 		>;
 	};
 

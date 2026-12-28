@@ -48,10 +48,13 @@ struct ektf2127_ts {
 	struct gpio_desc *power_gpios;
 	struct touchscreen_properties prop;
 	int status_shift;
+	unsigned int max_touches;
 };
 
 struct ektf2127_i2c_chip_data {
 	int status_shift;
+	/* the most contacts its reports have room for */
+	unsigned int max_touches;
 };
 
 static void ektf2127_parse_coordinates(const u8 *buf, unsigned int touch_count,
@@ -80,11 +83,11 @@ static void ektf2127_report_event(struct ektf2127_ts *ts, const u8 *buf)
 	unsigned int touch_count, i;
 
 	touch_count = buf[1] & 0x07;
-	if (touch_count > EKTF2127_MAX_TOUCHES) {
+	if (touch_count > ts->max_touches) {
 		dev_err(&ts->client->dev,
-			"Too many touches %d > %d\n",
-			touch_count, EKTF2127_MAX_TOUCHES);
-		touch_count = EKTF2127_MAX_TOUCHES;
+			"Too many touches %u > %u\n",
+			touch_count, ts->max_touches);
+		touch_count = ts->max_touches;
 	}
 
 	ektf2127_parse_coordinates(buf, touch_count, touches);
@@ -302,7 +305,14 @@ static int ektf2127_probe(struct i2c_client *client)
 	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, max_y, 0, 0);
 	touchscreen_parse_properties(input, true, &ts->prop);
 
-	error = input_mt_init_slots(input, EKTF2127_MAX_TOUCHES,
+	chip_data = i2c_get_match_data(client);
+	if (!chip_data)
+		return dev_err_probe(&client->dev, -EINVAL, "missing chip data\n");
+
+	ts->status_shift = chip_data->status_shift;
+	ts->max_touches = chip_data->max_touches;
+
+	error = input_mt_init_slots(input, ts->max_touches,
 				    INPUT_MT_DIRECT |
 					INPUT_MT_DROP_UNUSED |
 					INPUT_MT_TRACK);
@@ -310,12 +320,6 @@ static int ektf2127_probe(struct i2c_client *client)
 		return error;
 
 	ts->input = input;
-
-	chip_data = i2c_get_match_data(client);
-	if (!chip_data)
-		return dev_err_probe(&client->dev, -EINVAL, "missing chip data\n");
-
-	ts->status_shift = chip_data->status_shift;
 
 	input_set_drvdata(input, ts);
 
@@ -341,10 +345,12 @@ static int ektf2127_probe(struct i2c_client *client)
 
 static const struct ektf2127_i2c_chip_data ektf2127_data = {
 	.status_shift = 1,
+	.max_touches = EKTF2127_MAX_TOUCHES,
 };
 
 static const struct ektf2127_i2c_chip_data ektf2232_data = {
 	.status_shift = 0,
+	.max_touches = 2,
 };
 
 #ifdef CONFIG_OF
