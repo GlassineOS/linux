@@ -1200,6 +1200,45 @@ static void epdc_convert_noting(struct mxc_epdc *priv,
 	}
 }
 
+/* the same for grey, in one pass and four pixels at a time */
+static void epdc_grey_noting(struct mxc_epdc *priv, const struct drm_rect *clip,
+			     const void *vaddr, int pitch, bool fully)
+{
+	int y, x, w = drm_rect_width(clip);
+
+	for (y = clip->y1; y < clip->y2; y++) {
+		size_t offs = (size_t)y * priv->epdc_mem_width + clip->x1;
+		const u8 *s = vaddr + y * pitch + clip->x1;
+		u8 *d = priv->staging + offs;
+		s8 *p = priv->push + offs;
+
+		for (x = 0; x + 4 <= w; x += 4) {
+			u32 new = get_unaligned((const u32 *)(s + x)) &
+				  0xf0f0f0f0;
+			u32 diff = new ^ get_unaligned((u32 *)(d + x));
+			u32 rec;
+
+			if (!diff)
+				continue;
+			put_unaligned(new, (u32 *)(d + x));
+			/* bit 0 of each byte: did its high nibble change? */
+			diff = (((diff >> 4) & 0x0f0f0f0f) + 0x0f0f0f0f) >> 4 &
+			       0x01010101;
+			rec = get_unaligned((u32 *)(p + x));
+			put_unaligned(fully ? rec & ~diff : rec | diff,
+				      (u32 *)(p + x));
+		}
+		for (; x < w; x++) {
+			u8 new = s[x] & 0xf0;
+
+			if (new == d[x])
+				continue;
+			d[x] = new;
+			p[x] = fully ? p[x] & ~1 : p[x] | 1;
+		}
+	}
+}
+
 /*
  * Queue one update; the content of "clip" is copied before this returns. With
  * "file", it gets an event if and only if this returns 0.
@@ -1258,14 +1297,20 @@ int mxc_epdc_queue_update(struct mxc_epdc *priv, const struct drm_rect *clip,
 		}
 	}
 
-	if (epdc_can_push(priv))
-		epdc_convert_noting(priv, clip, vaddr, pitch, cpp,
-				    update_mode == UPDATE_MODE_FULL ||
-				    /* what this one changes it drives */
-				    flags & DRM_MXC_EPDC_SUBMIT_PUSH ||
-				    waveform_mode == priv->wv_modes.mode_gc16);
-	else
+	if (epdc_can_push(priv)) {
+		bool fully = update_mode == UPDATE_MODE_FULL ||
+			     /* what this one changes it drives */
+			     flags & DRM_MXC_EPDC_SUBMIT_PUSH ||
+			     waveform_mode == priv->wv_modes.mode_gc16;
+
+		if (cpp == 1)
+			epdc_grey_noting(priv, clip, vaddr, pitch, fully);
+		else
+			epdc_convert_noting(priv, clip, vaddr, pitch, cpp,
+					    fully);
+	} else {
 		epdc_convert(priv, &area, vaddr, pitch, cpp);
+	}
 	if (flags)
 		epdc_push(priv, clip, flags & DRM_MXC_EPDC_SUBMIT_BALANCE);
 

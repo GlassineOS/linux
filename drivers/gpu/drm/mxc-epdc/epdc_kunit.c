@@ -866,6 +866,7 @@ static void t_grey_is_the_same(struct kunit *test)
 	u8 *grey = kunit_kmalloc(test, TW * TH, GFP_KERNEL);
 	u8 *want = kunit_kmalloc(test, TW * TH, GFP_KERNEL);
 	u32 *rgb = kunit_kmalloc(test, TW * TH * 4, GFP_KERNEL);
+	s8 *notes;
 	int i, n;
 
 	KUNIT_ASSERT_NOT_NULL(test, grey);
@@ -887,6 +888,45 @@ static void t_grey_is_the_same(struct kunit *test)
 				grey, AUTO, 0, NULL, 0, 0), 0);
 		KUNIT_EXPECT_MEMEQ(test, priv->staging, want, TW * TH);
 	}
+
+	/* and with the same notes of what moved, from any notes before */
+	priv->buf_pix_fmt = EPDC_FORMAT_BUF_PIXEL_FORMAT_P5N;
+	priv->push = kunit_kzalloc(test, TW * TH, GFP_KERNEL);
+	priv->push_line = kunit_kzalloc(test, TW, GFP_KERNEL);
+	priv->working_buffer_virt = kunit_kzalloc(test, TW * TH * 2, GFP_KERNEL);
+	notes = kunit_kzalloc(test, TW * TH, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, priv->push);
+	KUNIT_ASSERT_NOT_NULL(test, priv->push_line);
+	KUNIT_ASSERT_NOT_NULL(test, priv->working_buffer_virt);
+	KUNIT_ASSERT_NOT_NULL(test, notes);
+	for (n = 0; n < 24; n++) {
+		struct drm_rect r = { n % 5, n % 3, TW - n % 7, TH - n % 2 };
+		u32 wave = n & 1 ? GC16 : DU;
+		int k;
+
+		for (i = 0; i < TW * TH; i++) {
+			/* some the same, some off by less than a level */
+			grey[i] = (i * 7 + n) % 3 ? 0x50 + i % 16 : i * 29 + n;
+			rgb[i] = grey[i] * 0x010101;
+		}
+		for (k = 0; k < 2; k++) {
+			memset(priv->staging, 0x50, TW * TH);
+			for (i = 0; i < TW * TH; i++)
+				priv->push[i] = (i + n) % 9 - 4;
+			KUNIT_ASSERT_EQ(test,
+				mxc_epdc_queue_update(priv, &r, k ? TW : TW * 4,
+						      k ? 1 : 4,
+						      k ? (void *)grey : rgb,
+						      wave, PART, NULL, 0, 0), 0);
+			if (k)
+				break;
+			memcpy(want, priv->staging, TW * TH);
+			memcpy(notes, priv->push, TW * TH);
+		}
+		KUNIT_EXPECT_MEMEQ(test, priv->staging, want, TW * TH);
+		KUNIT_EXPECT_MEMEQ(test, priv->push, notes, TW * TH);
+	}
+	priv->working_buffer_virt = NULL;
 }
 
 /*
