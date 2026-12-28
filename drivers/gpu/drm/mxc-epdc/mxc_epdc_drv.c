@@ -8,6 +8,7 @@
 #include <linux/fs.h>
 #include <linux/of_graph.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/vmalloc.h>
 
 #include <drm/drm_atomic.h>
@@ -418,6 +419,13 @@ static int mxc_epdc_probe(struct platform_device *pdev)
 
 	drm_mode_config_reset(&priv->drm);
 
+	/*
+	 * The driver keeps its state over a system sleep and the panel its
+	 * picture. A switch to the console and back would only take the output
+	 * away from the compositor.
+	 */
+	pm_vt_switch_required(&pdev->dev, false);
+
 	ret = drm_dev_register(&priv->drm, 0);
 
 	drm_client_setup(&priv->drm, NULL);
@@ -428,6 +436,7 @@ static void mxc_epdc_remove(struct platform_device *pdev)
 {
 	struct mxc_epdc *priv = platform_get_drvdata(pdev);
 
+	pm_vt_switch_unregister(&pdev->dev);
 	/* ioctls of files which stay open fail from now on */
 	drm_dev_unplug(&priv->drm);
 	drm_kms_helper_poll_fini(&priv->drm);
