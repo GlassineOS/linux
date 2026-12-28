@@ -245,6 +245,28 @@
 		interrupts = <11 IRQ_TYPE_LEVEL_LOW>;
 
 		regulators {
+			/*
+			 * The bootloader bypasses the SoC's own regulators, so
+			 * these two are the core voltages. Outputs and DCDC3's
+			 * range as in the vendor's kernel (Core2_1V3 and
+			 * Core2_1V3_ARM, 950 to 1425 mV); DCDC1 has the same.
+			 */
+			dcdc1_reg: DCDC1 {
+				regulator-name = "DCDC1";
+				regulator-min-microvolt = <950000>;
+				regulator-max-microvolt = <1425000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			dcdc3_reg: DCDC3 {
+				regulator-name = "DCDC3";
+				regulator-min-microvolt = <950000>;
+				regulator-max-microvolt = <1425000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
 			/* "ldo_1v8", the vendor enables it for the panel's I/O */
 			ldo8_reg: LDO8 {
 				regulator-name = "LDO8";
@@ -255,6 +277,18 @@
 			};
 		};
 	};
+};
+
+&reg_arm {
+	vin-supply = <&dcdc3_reg>;
+};
+
+&reg_soc {
+	vin-supply = <&dcdc1_reg>;
+};
+
+&reg_pu {
+	vin-supply = <&dcdc1_reg>;
 };
 
 &epdc {
