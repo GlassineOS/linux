@@ -117,6 +117,18 @@
 		reg = <0x80000000 0x20000000>;
 	};
 
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* what our boot loader drew last, for the display driver */
+		epdc_picture: picture@98000000 {
+			reg = <0x98000000 0x180000>;
+			no-map;
+		};
+	};
+
 	reg_wifi: regulator-wifi {
 		compatible = "regulator-fixed";
 		pinctrl-names = "default";
@@ -313,6 +325,7 @@
 	VCOM-supply = <&vcom_reg>;
 	DISPLAY-supply = <&vposneg_reg>;
 	epd-thermal-zone = "epd-thermal";
+	memory-region = <&epdc_picture>;
 	width-mm = <122>;
 	height-mm = <91>;
 
