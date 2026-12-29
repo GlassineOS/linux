@@ -41,7 +41,8 @@
  *
  * INIT cannot be submitted: it clears the panel whatever the content is, while
  * the controller would record the content as shown. The driver runs it when
- * the pipe is enabled.
+ * the pipe is enabled, unless the boot loader handed over what it drew: that
+ * picture stays until the framebuffer's, which is drawn over it.
  *
  * Pushing and balancing
  *
