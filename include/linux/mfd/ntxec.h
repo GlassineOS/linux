@@ -12,12 +12,13 @@
 #include <linux/types.h>
 
 struct device;
+struct ntxec_homepad;
 struct regmap;
 
 struct ntxec {
 	struct device *dev;
 	struct regmap *regmap;
-	bool has_homepad;
+	struct ntxec_homepad *homepad;
 };
 
 /*
