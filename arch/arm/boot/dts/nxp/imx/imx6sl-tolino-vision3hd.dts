@@ -109,7 +109,6 @@
 			color = <LED_COLOR_ID_WHITE>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&gpio5 7 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "timer";
 		};
 	};
 
