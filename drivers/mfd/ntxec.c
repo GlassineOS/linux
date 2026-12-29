@@ -12,6 +12,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/errno.h>
 #include <linux/i2c.h>
 #include <linux/mfd/core.h>
@@ -22,6 +23,7 @@
 #include <linux/regmap.h>
 #include <linux/types.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define NTXEC_REG_VERSION	0x00
 #define NTXEC_REG_POWEROFF	0x50
@@ -151,6 +153,22 @@ static const struct mfd_cell ntxec_subdev_pwm[] = {
 };
 
 /*
+ * After the power button was held until the power went, the controller stops
+ * in the first write and holds the clock line of the bus for more than eight
+ * seconds. The PMIC is on the same bus, and the frontlight is the controller's.
+ * Their drivers have to be through before that, so the home pad is set up
+ * later, and again if it didn't work.
+ */
+#define NTXEC_HOMEPAD_DELAY	(15 * HZ)
+#define NTXEC_HOMEPAD_TRIES	10
+
+struct ntxec_homepad {
+	struct delayed_work work;
+	struct ntxec *ec;
+	int tries;
+};
+
+/*
  * The home pad reports a touch on a GPIO of the SoC. It can come out of the
  * bootloader reporting one all the time; switching it off first and then on
  * with a calibration brings it back.
@@ -160,32 +178,59 @@ static int ntxec_homepad_setup(struct ntxec *ec)
 	int res;
 
 	res = regmap_write(ec->regmap, NTXEC_REG_HOMEPAD, NTXEC_HOMEPAD_OFF);
+	if (res)
+		return res;
 	msleep(200);
-	if (!res)
-		res = regmap_write(ec->regmap, NTXEC_REG_HOMEPAD_SENS,
-				   NTXEC_HOMEPAD_SENS_VALUE);
+	res = regmap_write(ec->regmap, NTXEC_REG_HOMEPAD_SENS,
+			   NTXEC_HOMEPAD_SENS_VALUE);
+	if (res)
+		return res;
 	msleep(50);
-	if (!res)
-		res = regmap_write(ec->regmap, NTXEC_REG_HOMEPAD,
-				   NTXEC_HOMEPAD_CALIBRATE);
-	return res;
+	return regmap_write(ec->regmap, NTXEC_REG_HOMEPAD,
+			    NTXEC_HOMEPAD_CALIBRATE);
 }
 
-/*
- * After a cold start the controller may answer a read and still hang in the
- * write after it, with the bus held for a moment. Trying again here also
- * keeps the next device on the bus from being probed in that moment.
- */
-static void ntxec_homepad_init(struct ntxec *ec)
+static void ntxec_homepad_work(struct work_struct *work)
 {
-	int tries = 5;
+	struct ntxec_homepad *pad = container_of(to_delayed_work(work),
+						 struct ntxec_homepad, work);
+	int res = ntxec_homepad_setup(pad->ec);
+
+	pad->tries++;
+	if (!res) {
+		dev_info(pad->ec->dev, "Home pad set up, try %d\n", pad->tries);
+		return;
+	}
+	dev_warn(pad->ec->dev, "Failed to set up the home pad: %d\n", res);
+	if (pad->tries < NTXEC_HOMEPAD_TRIES)
+		queue_delayed_work(system_freezable_wq, &pad->work,
+				   NTXEC_HOMEPAD_DELAY);
+}
+
+static void ntxec_homepad_start(struct ntxec_homepad *pad)
+{
+	pad->tries = 0;
+	mod_delayed_work(system_freezable_wq, &pad->work, NTXEC_HOMEPAD_DELAY);
+}
+
+static int ntxec_homepad_init(struct ntxec *ec)
+{
+	struct ntxec_homepad *pad;
 	int res;
 
-	do {
-		res = ntxec_homepad_setup(ec);
-	} while (res && --tries);
+	pad = devm_kzalloc(ec->dev, sizeof(*pad), GFP_KERNEL);
+	if (!pad)
+		return -ENOMEM;
+
+	pad->ec = ec;
+	res = devm_delayed_work_autocancel(ec->dev, &pad->work,
+					   ntxec_homepad_work);
 	if (res)
-		dev_warn(ec->dev, "Failed to set up the home pad: %d\n", res);
+		return res;
+
+	ec->homepad = pad;
+	ntxec_homepad_start(pad);
+	return 0;
 }
 
 static int ntxec_probe(struct i2c_client *client)
@@ -196,7 +241,7 @@ static int ntxec_probe(struct i2c_client *client)
 	const struct mfd_cell *subdevs;
 	size_t n_subdevs;
 
-	ec = devm_kmalloc(&client->dev, sizeof(*ec), GFP_KERNEL);
+	ec = devm_kzalloc(&client->dev, sizeof(*ec), GFP_KERNEL);
 	if (!ec)
 		return -ENOMEM;
 
@@ -226,8 +271,9 @@ static int ntxec_probe(struct i2c_client *client)
 		/* the board's clock is the PMIC's */
 		subdevs = ntxec_subdev_pwm;
 		n_subdevs = ARRAY_SIZE(ntxec_subdev_pwm);
-		ec->has_homepad = true;
-		ntxec_homepad_init(ec);
+		res = ntxec_homepad_init(ec);
+		if (res)
+			return res;
 		break;
 	case NTXEC_VERSION_TOLINO_SHINE2:
 		subdevs = ntxec_subdev_pwm;
@@ -304,8 +350,8 @@ static int ntxec_restore(struct device *dev)
 {
 	struct ntxec *ec = dev_get_drvdata(dev);
 
-	if (ec->has_homepad)
-		ntxec_homepad_init(ec);
+	if (ec->homepad)
+		ntxec_homepad_start(ec->homepad);
 
 	return 0;
 }
