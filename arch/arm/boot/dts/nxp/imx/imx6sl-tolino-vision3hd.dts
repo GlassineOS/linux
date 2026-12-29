@@ -150,9 +150,12 @@
 };
 
 &i2c1 {
-	pinctrl-names = "default","sleep";
+	pinctrl-names = "default", "sleep", "gpio";
 	pinctrl-0 = <&pinctrl_i2c1>;
 	pinctrl-1 = <&pinctrl_i2c1_sleep>;
+	pinctrl-2 = <&pinctrl_i2c1_gpio>;
+	scl-gpios = <&gpio3 12 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+	sda-gpios = <&gpio3 13 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 	status = "okay";
 
 	touchscreen@15 {
@@ -176,9 +179,12 @@
 };
 
 &i2c2 {
-	pinctrl-names = "default","sleep";
+	pinctrl-names = "default", "sleep", "gpio";
 	pinctrl-0 = <&pinctrl_i2c2>;
 	pinctrl-1 = <&pinctrl_i2c2_sleep>;
+	pinctrl-2 = <&pinctrl_i2c2_gpio>;
+	scl-gpios = <&gpio3 14 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+	sda-gpios = <&gpio3 15 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 	clock-frequency = <100000>;
 	status = "okay";
 
@@ -219,8 +225,12 @@
 };
 
 &i2c3 {
-	pinctrl-names = "default";
+	/* the embedded controller can hold the bus after a cold start: the PMIC is on it too */
+	pinctrl-names = "default", "gpio";
 	pinctrl-0 = <&pinctrl_i2c3>;
+	pinctrl-1 = <&pinctrl_i2c3_gpio>;
+	scl-gpios = <&gpio3 21 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+	sda-gpios = <&gpio3 22 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 	clock-frequency = <100000>;
 	status = "okay";
 
@@ -534,6 +544,13 @@
 		>;
 	};
 
+	pinctrl_i2c1_gpio: i2c1-gpiogrp {
+		fsl,pins = <
+			MX6SL_PAD_I2C1_SCL__GPIO3_IO12	0x4001f8b1
+			MX6SL_PAD_I2C1_SDA__GPIO3_IO13	0x4001f8b1
+		>;
+	};
+
 	pinctrl_i2c1_sleep: i2c1-sleepgrp {
 		fsl,pins = <
 			MX6SL_PAD_I2C1_SCL__I2C1_SCL	 0x400108b1
@@ -548,6 +565,13 @@
 		>;
 	};
 
+	pinctrl_i2c2_gpio: i2c2-gpiogrp {
+		fsl,pins = <
+			MX6SL_PAD_I2C2_SCL__GPIO3_IO14	0x4001f8b1
+			MX6SL_PAD_I2C2_SDA__GPIO3_IO15	0x4001f8b1
+		>;
+	};
+
 	pinctrl_i2c2_sleep: i2c2-sleepgrp {
 		fsl,pins = <
 			MX6SL_PAD_I2C2_SCL__I2C2_SCL	 0x400108b1
@@ -559,6 +583,13 @@
 		fsl,pins = <
 			MX6SL_PAD_REF_CLK_24M__I2C3_SCL  0x4001f8b1
 			MX6SL_PAD_REF_CLK_32K__I2C3_SDA  0x4001f8b1
+		>;
+	};
+
+	pinctrl_i2c3_gpio: i2c3-gpiogrp {
+		fsl,pins = <
+			MX6SL_PAD_REF_CLK_24M__GPIO3_IO21	0x4001f8b1
+			MX6SL_PAD_REF_CLK_32K__GPIO3_IO22	0x4001f8b1
 		>;
 	};
 
