@@ -152,21 +152,48 @@ static const struct mfd_cell ntxec_subdev_pwm[] = {
 	{ .name = "ntxec-pwm" },
 };
 
-/*
- * After the power button was held until the power went, the controller stops
- * in the first write and holds the clock line of the bus for more than eight
- * seconds. The PMIC is on the same bus, and the frontlight is the controller's.
- * Their drivers have to be through before that, so the home pad is set up
- * later, and again if it didn't work.
- */
-#define NTXEC_HOMEPAD_DELAY	(15 * HZ)
-#define NTXEC_HOMEPAD_TRIES	10
+#define NTXEC_HOMEPAD_DELAY	HZ
+#define NTXEC_BUSY_POLL_MS	500
+#define NTXEC_BUSY_TRIES	60
 
 struct ntxec_homepad {
 	struct delayed_work work;
 	struct ntxec *ec;
-	int tries;
 };
+
+/*
+ * After the power button was held until the power went, the controller stops
+ * in the first write to it, whenever that comes, and holds the clock line of
+ * the bus for about ten seconds. Nothing can free a clock line, and the PMIC
+ * is on the same bus. Keep the bus locked until the controller lets go, so
+ * that the others' transfers wait instead of failing.
+ */
+static int ntxec_write_wait(struct ntxec *ec, u8 reg, u16 value)
+{
+	struct i2c_client *client = to_i2c_client(ec->dev);
+	u8 buf[3] = { reg };
+	struct i2c_msg msg = {
+		.addr = client->addr,
+		.len = sizeof(buf),
+		.buf = buf,
+	};
+	int tries = 0;
+	int res;
+
+	put_unaligned_be16(value, buf + 1);
+
+	i2c_lock_bus(client->adapter, I2C_LOCK_SEGMENT);
+	while ((res = __i2c_transfer(client->adapter, &msg, 1)) < 0 &&
+	       ++tries < NTXEC_BUSY_TRIES)
+		msleep(NTXEC_BUSY_POLL_MS);
+	i2c_unlock_bus(client->adapter, I2C_LOCK_SEGMENT);
+
+	if (tries)
+		dev_info(ec->dev, "Register 0x%02x: %d failed writes, then %d\n",
+			 reg, tries, res);
+
+	return res < 0 ? res : 0;
+}
 
 /*
  * The home pad reports a touch on a GPIO of the SoC. It can come out of the
@@ -177,17 +204,17 @@ static int ntxec_homepad_setup(struct ntxec *ec)
 {
 	int res;
 
-	res = regmap_write(ec->regmap, NTXEC_REG_HOMEPAD, NTXEC_HOMEPAD_OFF);
+	res = ntxec_write_wait(ec, NTXEC_REG_HOMEPAD, NTXEC_HOMEPAD_OFF);
 	if (res)
 		return res;
 	msleep(200);
-	res = regmap_write(ec->regmap, NTXEC_REG_HOMEPAD_SENS,
-			   NTXEC_HOMEPAD_SENS_VALUE);
+	res = ntxec_write_wait(ec, NTXEC_REG_HOMEPAD_SENS,
+			       NTXEC_HOMEPAD_SENS_VALUE);
 	if (res)
 		return res;
 	msleep(50);
-	return regmap_write(ec->regmap, NTXEC_REG_HOMEPAD,
-			    NTXEC_HOMEPAD_CALIBRATE);
+	return ntxec_write_wait(ec, NTXEC_REG_HOMEPAD,
+				NTXEC_HOMEPAD_CALIBRATE);
 }
 
 static void ntxec_homepad_work(struct work_struct *work)
@@ -196,20 +223,16 @@ static void ntxec_homepad_work(struct work_struct *work)
 						 struct ntxec_homepad, work);
 	int res = ntxec_homepad_setup(pad->ec);
 
-	pad->tries++;
-	if (!res) {
-		dev_info(pad->ec->dev, "Home pad set up, try %d\n", pad->tries);
-		return;
-	}
-	dev_warn(pad->ec->dev, "Failed to set up the home pad: %d\n", res);
-	if (pad->tries < NTXEC_HOMEPAD_TRIES)
-		queue_delayed_work(system_freezable_wq, &pad->work,
-				   NTXEC_HOMEPAD_DELAY);
+	if (res)
+		dev_warn(pad->ec->dev, "Failed to set up the home pad: %d\n",
+			 res);
+	else
+		dev_info(pad->ec->dev, "Home pad set up\n");
 }
 
+/* a second after the probe: the PMIC, next on the bus, is through by then */
 static void ntxec_homepad_start(struct ntxec_homepad *pad)
 {
-	pad->tries = 0;
 	mod_delayed_work(system_freezable_wq, &pad->work, NTXEC_HOMEPAD_DELAY);
 }
 
