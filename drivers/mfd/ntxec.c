@@ -155,7 +155,7 @@ static const struct mfd_cell ntxec_subdev_pwm[] = {
  * bootloader reporting one all the time; switching it off first and then on
  * with a calibration brings it back.
  */
-static void ntxec_homepad_init(struct ntxec *ec)
+static int ntxec_homepad_setup(struct ntxec *ec)
 {
 	int res;
 
@@ -168,6 +168,22 @@ static void ntxec_homepad_init(struct ntxec *ec)
 	if (!res)
 		res = regmap_write(ec->regmap, NTXEC_REG_HOMEPAD,
 				   NTXEC_HOMEPAD_CALIBRATE);
+	return res;
+}
+
+/*
+ * After a cold start the controller may answer a read and still hang in the
+ * write after it, with the bus held for a moment. Trying again here also
+ * keeps the next device on the bus from being probed in that moment.
+ */
+static void ntxec_homepad_init(struct ntxec *ec)
+{
+	int tries = 5;
+	int res;
+
+	do {
+		res = ntxec_homepad_setup(ec);
+	} while (res && --tries);
 	if (res)
 		dev_warn(ec->dev, "Failed to set up the home pad: %d\n", res);
 }
