@@ -4130,13 +4130,22 @@ int regulator_set_voltage_rdev(struct regulator_dev *rdev, int min_uV,
 {
 	int best_supply_uV = 0;
 	int supply_change_uV = 0;
+	bool bypassed = false;
 	int ret;
+
+	/* A bypassed regulator is its supply: that has to follow, without headroom */
+	if (rdev->supply && rdev->desc->ops->get_bypass) {
+		ret = rdev->desc->ops->get_bypass(rdev, &bypassed);
+		if (ret < 0)
+			return ret;
+	}
 
 	if (rdev->supply &&
 	    regulator_ops_is_valid(rdev->supply->rdev,
 				   REGULATOR_CHANGE_VOLTAGE) &&
-	    (rdev->desc->min_dropout_uV || !(rdev->desc->ops->get_voltage ||
-					   rdev->desc->ops->get_voltage_sel))) {
+	    (bypassed || rdev->desc->min_dropout_uV ||
+	     !(rdev->desc->ops->get_voltage ||
+	       rdev->desc->ops->get_voltage_sel))) {
 		int current_supply_uV;
 		int selector;
 
@@ -4152,7 +4161,8 @@ int regulator_set_voltage_rdev(struct regulator_dev *rdev, int min_uV,
 			goto out;
 		}
 
-		best_supply_uV += rdev->desc->min_dropout_uV;
+		if (!bypassed)
+			best_supply_uV += rdev->desc->min_dropout_uV;
 
 		current_supply_uV = regulator_get_voltage_rdev(rdev->supply->rdev);
 		if (current_supply_uV < 0) {
