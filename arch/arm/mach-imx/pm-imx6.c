@@ -91,6 +91,7 @@ struct imx6_pm_socdata {
 	const char *iomuxc_compat;
 	const char *gpc_compat;
 	const char *pl310_compat;
+	const char *anatop_compat;
 	const u32 mmdc_io_num;
 	const u32 *mmdc_io_offset;
 };
@@ -175,6 +176,7 @@ static const struct imx6_pm_socdata imx6sl_pm_data __initconst = {
 	.iomuxc_compat = "fsl,imx6sl-iomuxc",
 	.gpc_compat = "fsl,imx6sl-gpc",
 	.pl310_compat = "arm,pl310-cache",
+	.anatop_compat = "fsl,imx6sl-anatop",
 	.mmdc_io_num = ARRAY_SIZE(imx6sl_mmdc_io_offset),
 	.mmdc_io_offset = imx6sl_mmdc_io_offset,
 };
@@ -227,6 +229,7 @@ struct imx6_cpu_pm_info {
 	struct imx6_pm_base ccm_base;
 	struct imx6_pm_base gpc_base;
 	struct imx6_pm_base l2_base;
+	struct imx6_pm_base anatop_base;
 	u32 mmdc_io_num; /* Number of MMDC IOs which need saved/restored. */
 	u32 mmdc_io_val[MX6_MAX_MMDC_IO_NUM][2]; /* To save offset and value */
 } __aligned(8);
@@ -556,6 +559,14 @@ static int __init imx6q_suspend_init(const struct imx6_pm_socdata *socdata)
 		}
 	}
 
+	if (socdata->anatop_compat) {
+		ret = imx6_pm_get_base(&pm_info->anatop_base, socdata->anatop_compat);
+		if (ret) {
+			pr_warn("%s: failed to get anatop base %d!\n", __func__, ret);
+			goto anatop_map_failed;
+		}
+	}
+
 	pm_info->ddr_type = imx_mmdc_get_ddr_type();
 	pm_info->mmdc_io_num = socdata->mmdc_io_num;
 	mmdc_offset_array = socdata->mmdc_io_offset;
@@ -577,6 +588,9 @@ static int __init imx6q_suspend_init(const struct imx6_pm_socdata *socdata)
 
 	goto put_device;
 
+anatop_map_failed:
+	if (pm_info->l2_base.vbase)
+		iounmap(pm_info->l2_base.vbase);
 pl310_cache_map_failed:
 	iounmap(pm_info->gpc_base.vbase);
 gpc_map_failed:

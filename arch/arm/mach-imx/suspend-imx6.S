@@ -55,8 +55,10 @@
 #define PM_INFO_MX6Q_GPC_V_OFFSET		0x34
 #define PM_INFO_MX6Q_L2_P_OFFSET		0x38
 #define PM_INFO_MX6Q_L2_V_OFFSET		0x3C
-#define PM_INFO_MMDC_IO_NUM_OFFSET		0x40
-#define PM_INFO_MMDC_IO_VAL_OFFSET		0x44
+#define PM_INFO_MX6Q_ANATOP_P_OFFSET		0x40
+#define PM_INFO_MX6Q_ANATOP_V_OFFSET		0x44
+#define PM_INFO_MMDC_IO_NUM_OFFSET		0x48
+#define PM_INFO_MMDC_IO_VAL_OFFSET		0x4C
 
 #define MX6Q_SRC_GPR1	0x20
 #define MX6Q_SRC_GPR2	0x24
@@ -67,6 +69,7 @@
 #define MX6Q_GPC_IMR3	0x10
 #define MX6Q_GPC_IMR4	0x14
 #define MX6Q_CCM_CCR	0x0
+#define MX6Q_ANATOP_CORE	0x140
 
 	.align 3
 	.arm
@@ -86,6 +89,42 @@
 	bne	1b
 6:
 #endif
+
+	.endm
+
+	/*
+	 * The ARM LDO is bypassed when its target field is 0x1f: its FET is
+	 * then fully on, in stop mode as well. 0x1e before stop mode, and 0x1f
+	 * again after it, is what the vendor kernel does on i.MX6SL. Without
+	 * the bypass, or on a SoC that gives no anatop base, nothing changes.
+	 */
+	.macro	arm_ldo_bypass_stop
+
+	ldr	r11, [r0, #PM_INFO_MX6Q_ANATOP_V_OFFSET]
+	teq	r11, #0
+	beq	7f
+	ldr	r6, [r11, #MX6Q_ANATOP_CORE]
+	and	r7, r6, #0x1f
+	cmp	r7, #0x1f
+	biceq	r6, r6, #0x1
+	streq	r6, [r11, #MX6Q_ANATOP_CORE]
+7:
+
+	.endm
+
+	.macro	arm_ldo_bypass_run
+
+	cmp	r5, #0x0
+	ldreq	r11, [r0, #PM_INFO_MX6Q_ANATOP_V_OFFSET]
+	ldrne	r11, [r0, #PM_INFO_MX6Q_ANATOP_P_OFFSET]
+	teq	r11, #0
+	beq	8f
+	ldr	r6, [r11, #MX6Q_ANATOP_CORE]
+	and	r7, r6, #0x1f
+	cmp	r7, #0x1e
+	orreq	r6, r6, #0x1
+	streq	r6, [r11, #MX6Q_ANATOP_CORE]
+8:
 
 	.endm
 
@@ -175,6 +214,9 @@ ENTRY(imx6_suspend)
 	ldr	r6, [r11, #0x0]
 	ldr	r11, [r0, #PM_INFO_MX6Q_IOMUXC_V_OFFSET]
 	ldr	r6, [r11, #0x0]
+	ldr	r11, [r0, #PM_INFO_MX6Q_ANATOP_V_OFFSET]
+	teq	r11, #0
+	ldrne	r6, [r11, #MX6Q_ANATOP_CORE]
 
 	/* use r11 to store the IO address */
 	ldr	r11, [r0, #PM_INFO_MX6Q_SRC_V_OFFSET]
@@ -288,6 +330,8 @@ rbc_loop:
 	subs	r6, r6, #0x1
 	bne	rbc_loop
 
+	arm_ldo_bypass_stop
+
 	/* Zzz, enter stop mode */
 	wfi
 	nop
@@ -301,6 +345,7 @@ rbc_loop:
 	 * resume, we need to restore MMDC IO first
 	 */
 	mov	r5, #0x0
+	arm_ldo_bypass_run
 	resume_mmdc
 
 	/* return to suspend finish */
@@ -326,6 +371,7 @@ resume:
 
 	ldr	r3, [r0, #PM_INFO_DDR_TYPE_OFFSET]
 	mov	r5, #0x1
+	arm_ldo_bypass_run
 	resume_mmdc
 
 	ret	lr
