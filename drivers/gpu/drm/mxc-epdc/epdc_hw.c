@@ -503,10 +503,10 @@ void epdc_init_settings(struct mxc_epdc *priv, struct drm_display_mode *m)
 }
 
 /*
- * After hibernation: the controller has lost its registers, and the panel has
- * kept its picture. The working buffer, which came back with the memory, says
- * what that is, so there is nothing to clear and the next update starts from
- * there.
+ * After standby or hibernation: the controller has lost its registers, and the
+ * panel has kept its picture. The working buffer, which stayed in the memory or
+ * came back with it, says what that is, so there is nothing to clear and the
+ * next update starts from there.
  */
 void mxc_epdc_restore_hw(struct mxc_epdc *priv, struct drm_display_mode *m)
 {

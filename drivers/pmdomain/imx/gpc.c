@@ -13,6 +13,7 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <soc/imx/revision.h>
 
 #define GPC_CNTR		0x000
 
@@ -440,10 +441,14 @@ static int imx_gpc_probe(struct platform_device *pdev)
 		imx_gpc_domains[GPC_PGC_DOMAIN_PU].base.flags |=
 				GENPD_FLAG_RPM_ALWAYS_ON;
 
-	/* Keep DISP always on if ERR006287 is present */
+	/*
+	 * Keep DISP always on if ERR006287 is present. From i.MX6SL TO1.2 on it
+	 * may go off in system sleep, as in the vendor's kernel.
+	 */
 	if (of_id_data->err006287_present)
 		imx_gpc_domains[GPC_PGC_DOMAIN_DISPLAY].base.flags |=
-				GENPD_FLAG_ALWAYS_ON;
+			imx_get_soc_revision() >= IMX_CHIP_REVISION_1_2 ?
+				GENPD_FLAG_RPM_ALWAYS_ON : GENPD_FLAG_ALWAYS_ON;
 
 	if (!pgc_node) {
 		ret = imx_gpc_old_dt_init(&pdev->dev, regmap,
