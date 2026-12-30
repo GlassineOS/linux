@@ -35,6 +35,8 @@ static bool rn5t618_volatile_reg(struct device *dev, unsigned int reg)
 {
 	switch (reg) {
 	case RN5T618_WATCHDOGCNT:
+	case RN5T618_PWRIRQ:
+	case RN5T618_PWRMON:
 	case RN5T618_DCIRQ:
 	case RN5T618_ILIMDATAH ... RN5T618_AIN0DATAL:
 	case RN5T618_ADCCNT3:
@@ -103,6 +105,20 @@ static int rn5t618_irq_init(struct rn5t618 *rn5t618)
 			(int)rn5t618->variant);
 		return -ENOENT;
 	}
+
+	/*
+	 * The watchdog's interrupt outlives a restart of the SoC, and its timer
+	 * runs and raises it even while the watchdog itself is off. Nothing
+	 * clears it then, and the level-triggered line never goes away again.
+	 * The watchdog driver enables it when the watchdog is started.
+	 */
+	ret = regmap_update_bits(rn5t618->regmap, RN5T618_PWRIREN,
+				 RN5T618_PWRIRQ_IR_WDOG, 0);
+	if (!ret)
+		ret = regmap_update_bits(rn5t618->regmap, RN5T618_PWRIRQ,
+					 RN5T618_PWRIRQ_IR_WDOG, 0);
+	if (ret)
+		dev_warn(rn5t618->dev, "Failed to clear the watchdog's interrupt: %d\n", ret);
 
 	ret = devm_regmap_add_irq_chip(rn5t618->dev, rn5t618->regmap,
 				       rn5t618->irq,
