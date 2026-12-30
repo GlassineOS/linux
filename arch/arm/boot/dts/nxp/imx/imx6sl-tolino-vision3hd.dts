@@ -269,6 +269,13 @@
 				regulator-max-microvolt = <1425000>;
 				regulator-always-on;
 				regulator-boot-on;
+
+				/* the bootloader leaves 1.4 V here */
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-min-microvolt = <975000>;
+					regulator-suspend-max-microvolt = <975000>;
+				};
 			};
 
 			dcdc3_reg: DCDC3 {
@@ -277,6 +284,13 @@
 				regulator-max-microvolt = <1425000>;
 				regulator-always-on;
 				regulator-boot-on;
+
+				/* the bootloader leaves 1.4 V here */
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-min-microvolt = <975000>;
+					regulator-suspend-max-microvolt = <975000>;
+				};
 			};
 
 			/* "ldo_1v8", the vendor enables it for the panel's I/O */
