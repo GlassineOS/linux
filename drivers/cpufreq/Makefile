@@ -3,6 +3,7 @@
 obj-$(CONFIG_CPU_FREQ)			+= cpufreq.o freq_table.o
 
 # CPUfreq stats
+obj-$(CONFIG_CPU_FREQ_INPUT_BOOST)	+= cpufreq-input-boost.o
 obj-$(CONFIG_CPU_FREQ_STAT)             += cpufreq_stats.o
 
 # CPUfreq governors 

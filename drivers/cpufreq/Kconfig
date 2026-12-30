@@ -202,6 +202,16 @@ config CPU_FREQ_GOV_SCHEDUTIL
 
 	  If in doubt, say N.
 
+config CPU_FREQ_INPUT_BOOST
+	bool "Raise the CPU frequency on input"
+	depends on INPUT=y
+	help
+	  Raises the lowest CPU frequency for a moment when a person touches the
+	  screen or presses a key. For slow single-core devices, where the first
+	  milliseconds after a tap would run at the lowest clock. It does nothing
+	  until a frequency is set in
+	  /sys/module/cpufreq_input_boost/parameters/freq_khz.
+
 comment "CPU frequency scaling drivers"
 
 config CPUFREQ_DT
