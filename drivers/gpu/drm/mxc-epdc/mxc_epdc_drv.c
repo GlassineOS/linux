@@ -401,6 +401,7 @@ static int mxc_epdc_pm_resume(struct device *dev)
 	return 0;
 }
 
+/* the display domain was off, or this is another start: no register is left */
 static int mxc_epdc_pm_restore(struct device *dev)
 {
 	struct mxc_epdc *priv = dev_get_drvdata(dev);
@@ -414,7 +415,7 @@ static int mxc_epdc_pm_restore(struct device *dev)
 
 static const struct dev_pm_ops mxc_epdc_pm_ops = {
 	.suspend = pm_sleep_ptr(mxc_epdc_pm_suspend),
-	.resume = pm_sleep_ptr(mxc_epdc_pm_resume),
+	.resume = pm_sleep_ptr(mxc_epdc_pm_restore),
 	.freeze = pm_sleep_ptr(mxc_epdc_pm_suspend),
 	.thaw = pm_sleep_ptr(mxc_epdc_pm_resume),
 	.poweroff = pm_sleep_ptr(mxc_epdc_pm_suspend),
