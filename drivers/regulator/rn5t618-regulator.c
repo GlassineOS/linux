@@ -22,7 +22,37 @@ static const struct regulator_ops rn5t618_reg_ops = {
 	.list_voltage		= regulator_list_voltage_linear,
 };
 
-#define REG(rid, ereg, emask, vreg, vmask, min, max, step)		\
+/*
+ * The step-down converters have a second voltage register, which the chip uses
+ * while the SoC asks for standby. It holds whatever was there at power on, and
+ * that can be above the voltage used when awake.
+ */
+#define RN5T618_DCDC_SLP_OFFSET	(RN5T618_DC1DAC_SLP - RN5T618_DC1DAC)
+
+static int rn5t618_dcdc_set_suspend_voltage(struct regulator_dev *rdev, int uV)
+{
+	int sel;
+
+	sel = regulator_map_voltage_linear(rdev, uV, uV);
+	if (sel < 0)
+		return sel;
+
+	return regmap_update_bits(rdev->regmap,
+				  rdev->desc->vsel_reg + RN5T618_DCDC_SLP_OFFSET,
+				  rdev->desc->vsel_mask, sel);
+}
+
+static const struct regulator_ops rn5t618_dcdc_ops = {
+	.enable			= regulator_enable_regmap,
+	.disable		= regulator_disable_regmap,
+	.is_enabled		= regulator_is_enabled_regmap,
+	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
+	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
+	.list_voltage		= regulator_list_voltage_linear,
+	.set_suspend_voltage	= rn5t618_dcdc_set_suspend_voltage,
+};
+
+#define REG_OPS(rid, ereg, emask, vreg, vmask, min, max, step, _ops)	\
 	{								\
 		.name		= #rid,					\
 		.of_match	= of_match_ptr(#rid),			\
@@ -30,7 +60,7 @@ static const struct regulator_ops rn5t618_reg_ops = {
 		.id		= RN5T618_##rid,			\
 		.type		= REGULATOR_VOLTAGE,			\
 		.owner		= THIS_MODULE,				\
-		.ops		= &rn5t618_reg_ops,			\
+		.ops		= &(_ops),				\
 		.n_voltages	= ((max) - (min)) / (step) + 1,		\
 		.min_uV		= (min),				\
 		.uV_step	= (step),				\
@@ -40,12 +70,18 @@ static const struct regulator_ops rn5t618_reg_ops = {
 		.vsel_mask	= (vmask),				\
 	}
 
+#define REG(rid, ereg, emask, vreg, vmask, min, max, step)		\
+	REG_OPS(rid, ereg, emask, vreg, vmask, min, max, step, rn5t618_reg_ops)
+
+#define DCDC(rid, ereg, emask, vreg, vmask, min, max, step)		\
+	REG_OPS(rid, ereg, emask, vreg, vmask, min, max, step, rn5t618_dcdc_ops)
+
 static const struct regulator_desc rn5t567_regulators[] = {
 	/* DCDC */
-	REG(DCDC1, DC1CTL, BIT(0), DC1DAC, 0xff, 600000, 3500000, 12500),
-	REG(DCDC2, DC2CTL, BIT(0), DC2DAC, 0xff, 600000, 3500000, 12500),
-	REG(DCDC3, DC3CTL, BIT(0), DC3DAC, 0xff, 600000, 3500000, 12500),
-	REG(DCDC4, DC4CTL, BIT(0), DC4DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC1, DC1CTL, BIT(0), DC1DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC2, DC2CTL, BIT(0), DC2DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC3, DC3CTL, BIT(0), DC3DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC4, DC4CTL, BIT(0), DC4DAC, 0xff, 600000, 3500000, 12500),
 	/* LDO */
 	REG(LDO1, LDOEN1, BIT(0), LDO1DAC, 0x7f, 900000, 3500000, 25000),
 	REG(LDO2, LDOEN1, BIT(1), LDO2DAC, 0x7f, 900000, 3500000, 25000),
@@ -59,9 +95,9 @@ static const struct regulator_desc rn5t567_regulators[] = {
 
 static const struct regulator_desc rn5t618_regulators[] = {
 	/* DCDC */
-	REG(DCDC1, DC1CTL, BIT(0), DC1DAC, 0xff, 600000, 3500000, 12500),
-	REG(DCDC2, DC2CTL, BIT(0), DC2DAC, 0xff, 600000, 3500000, 12500),
-	REG(DCDC3, DC3CTL, BIT(0), DC3DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC1, DC1CTL, BIT(0), DC1DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC2, DC2CTL, BIT(0), DC2DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC3, DC3CTL, BIT(0), DC3DAC, 0xff, 600000, 3500000, 12500),
 	/* LDO */
 	REG(LDO1, LDOEN1, BIT(0), LDO1DAC, 0x7f, 900000, 3500000, 25000),
 	REG(LDO2, LDOEN1, BIT(1), LDO2DAC, 0x7f, 900000, 3500000, 25000),
@@ -75,11 +111,11 @@ static const struct regulator_desc rn5t618_regulators[] = {
 
 static const struct regulator_desc rc5t619_regulators[] = {
 	/* DCDC */
-	REG(DCDC1, DC1CTL, BIT(0), DC1DAC, 0xff, 600000, 3500000, 12500),
-	REG(DCDC2, DC2CTL, BIT(0), DC2DAC, 0xff, 600000, 3500000, 12500),
-	REG(DCDC3, DC3CTL, BIT(0), DC3DAC, 0xff, 600000, 3500000, 12500),
-	REG(DCDC4, DC4CTL, BIT(0), DC4DAC, 0xff, 600000, 3500000, 12500),
-	REG(DCDC5, DC5CTL, BIT(0), DC5DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC1, DC1CTL, BIT(0), DC1DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC2, DC2CTL, BIT(0), DC2DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC3, DC3CTL, BIT(0), DC3DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC4, DC4CTL, BIT(0), DC4DAC, 0xff, 600000, 3500000, 12500),
+	DCDC(DCDC5, DC5CTL, BIT(0), DC5DAC, 0xff, 600000, 3500000, 12500),
 	/* LDO */
 	REG(LDO1, LDOEN1, BIT(0), LDO1DAC, 0x7f, 900000, 3500000, 25000),
 	REG(LDO2, LDOEN1, BIT(1), LDO2DAC, 0x7f, 900000, 3500000, 25000),
@@ -153,3 +189,7 @@ MODULE_ALIAS("platform:rn5t618-regulator");
 MODULE_AUTHOR("Beniamino Galvani <b.galvani@gmail.com>");
 MODULE_DESCRIPTION("RN5T618 regulator driver");
 MODULE_LICENSE("GPL v2");
+
+#if IS_ENABLED(CONFIG_REGULATOR_RN5T618_KUNIT_TEST)
+#include "rn5t618-regulator-kunit.c"
+#endif
