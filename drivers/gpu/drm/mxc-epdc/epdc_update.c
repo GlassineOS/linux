@@ -1106,40 +1106,111 @@ enum mxc_epdc_push mxc_epdc_push_pixel(s8 *rec, u8 value, bool balance,
 	return MXC_EPDC_PUSH_ACROSS;
 }
 
-/* nothing runs: the buffer is the driver's to change */
+/* mxc_epdc_push_pixel() for every count, by colour: see epdc_push */
+static void epdc_push_table(struct mxc_epdc_push_table *t, bool balance)
+{
+	static const u8 values[MXC_EPDC_PUSH_COLOURS] = { 0, 0xf0, 0x80 };
+	int limit = clamp(READ_ONCE(push_limit), 0, 60);
+
+	for (int c = 0; c < MXC_EPDC_PUSH_COLOURS; c++) {
+		u8 value = values[c];
+
+		for (int i = 0; i < 256; i++) {
+			s8 rec = i;
+			u16 from = value ? 0 : EPDC_WB_WHITE;
+
+			switch (mxc_epdc_push_pixel(&rec, value, balance,
+						    limit)) {
+			case MXC_EPDC_PUSH_NONE:
+				t->state[c][i] = MXC_EPDC_PUSH_KEEP;
+				break;
+			case MXC_EPDC_PUSH_EVEN:
+				from = value ? EPDC_WB_WHITE - EPDC_WB_GREY_STEP :
+					       EPDC_WB_GREY_STEP;
+				fallthrough;
+			case MXC_EPDC_PUSH_ACROSS:
+				t->state[c][i] = EPDC_WB_STATE(from);
+				break;
+			}
+			t->rec[c][i] = rec;
+		}
+	}
+}
+
+/* one pixel; true: *wb changed */
+static bool epdc_push_one(const struct mxc_epdc_push_table *t, s8 *rec,
+			  u8 value, u16 *wb)
+{
+	int c = !value ? 0 : value == 0xf0 ? 1 : 2;
+	u8 was = *rec;
+	u16 state = t->state[c][was];
+
+	*rec = t->rec[c][was];
+	if (state == MXC_EPDC_PUSH_KEEP)
+		return false;
+	*wb = (*wb & EPDC_WB_LUT) | state;
+
+	return true;
+}
+
+/*
+ * Nothing runs: the buffer is the driver's to change. It is not cached, a read
+ * from it takes about as long for one pixel as for a few: so by blocks, and
+ * only those in which something moved.
+ */
+#define EPDC_PUSH_BLOCK		16
+
+struct epdc_push_block {
+	union {
+		u32 words[EPDC_PUSH_BLOCK / 2];
+		u16 wb[EPDC_PUSH_BLOCK];
+	};
+};
+
 static void epdc_push(struct mxc_epdc *priv, const struct drm_rect *r,
 		      bool balance)
 {
+	const struct mxc_epdc_push_table *t = &priv->push_table;
 	u16 *wb = (u16 *)priv->working_buffer_virt;
-	int limit = clamp(READ_ONCE(push_limit), 0, 60);
-	int x, y;
+	/* nothing moved, or nothing to pay back: no change */
+	u32 mask = balance ? 0xfefefefe : 0x01010101;
+	int y;
+
+	epdc_push_table(&priv->push_table, balance);
 
 	for (y = r->y1; y < r->y2; y++) {
 		size_t row = (size_t)y * priv->epdc_mem_width;
+		size_t i = row + r->x1, end = row + r->x2;
 
-		for (x = r->x1; x < r->x2; x++) {
-			enum mxc_epdc_push how;
-			u8 value, from;
+		while (i < end) {
+			s8 *rec = priv->push + i;
+			const u8 *value = priv->staging + i;
+			struct epdc_push_block b;
+			bool changed = false;
+			const u32 *w;
 
-			/* nothing moved, or nothing to pay back: no change */
-			while (x + 4 <= r->x2 &&
-			       !(get_unaligned((u32 *)(priv->push + row + x)) &
-				 (balance ? 0xfefefefe : 0x01010101)))
-				x += 4;
-			if (x == r->x2)
-				break;
-			value = priv->staging[row + x];
-
-			how = mxc_epdc_push_pixel(&priv->push[row + x], value,
-						  balance, limit);
-			if (how == MXC_EPDC_PUSH_NONE)
+			if (i % EPDC_PUSH_BLOCK || end - i < EPDC_PUSH_BLOCK) {
+				if (*rec & (u8)mask)
+					epdc_push_one(t, rec, *value, wb + i);
+				i++;
 				continue;
-			from = value ? 0 : EPDC_WB_WHITE;
-			if (how == MXC_EPDC_PUSH_EVEN)
-				from = value ? EPDC_WB_WHITE - EPDC_WB_GREY_STEP :
-					       EPDC_WB_GREY_STEP;
-			wb[row + x] = (wb[row + x] & EPDC_WB_LUT) |
-				      EPDC_WB_STATE(from);
+			}
+
+			/* aligned: "push" is, and so is "i" */
+			w = (const u32 *)rec;
+			if (!((w[0] | w[1] | w[2] | w[3]) & mask)) {
+				i += EPDC_PUSH_BLOCK;
+				continue;
+			}
+			b = *(const struct epdc_push_block *)(wb + i);
+			for (int k = 0; k < EPDC_PUSH_BLOCK; k++)
+				if (rec[k] & (u8)mask)
+					changed |= epdc_push_one(t, rec + k,
+								 value[k],
+								 b.wb + k);
+			if (changed)
+				*(struct epdc_push_block *)(wb + i) = b;
+			i += EPDC_PUSH_BLOCK;
 		}
 	}
 }
