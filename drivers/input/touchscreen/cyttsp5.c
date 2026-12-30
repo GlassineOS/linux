@@ -115,7 +115,9 @@ module_param(palm_debug, bool, 0644);
 
 #define CY_HID_OUTPUT_TIMEOUT_MS		200
 #define CY_HID_OUTPUT_GET_SYSINFO_TIMEOUT_MS	3000
-#define CY_HID_GET_HID_DESCRIPTOR_TIMEOUT_MS	4000
+#define CY_HID_GET_HID_DESCRIPTOR_TIMEOUT_MS	500
+#define CY_HID_DESCRIPTOR_TRIES			10
+#define HID_BL_PACKET_ID				0xff
 #define CY_STARTUP_ATTEMPTS			3
 #define CY_HID_SET_POWER_TIMEOUT		500
 
@@ -225,6 +227,7 @@ struct cyttsp5_hid_desc {
 struct cyttsp5 {
 	struct device *dev;
 	struct completion cmd_done;
+	struct completion reset_done;
 	struct cyttsp5_sysinfo sysinfo;
 	struct cyttsp5_hid_desc hid_desc;
 	u8 cmd_buf[CYTTSP5_PREALLOCATED_CMD_BUFFER];
@@ -654,9 +657,9 @@ static int cyttsp5_hid_output_get_sysinfo_once(struct cyttsp5 *ts)
 	}
 
 	/*
-	 * NA1: an empty frame (size 0) completes cmd_done too and passes the
-	 * validation, leaving an all-zero sysinfo (res 0x0 -> ABS max -1,
-	 * na1-touchd's uinput device is refused). Ask again in that case.
+	 * NA1: a short frame passes the validation, leaving an all-zero
+	 * sysinfo (res 0x0 -> ABS max -1, na1-touchd's uinput device is
+	 * refused). Ask again in that case.
 	 */
 	if (get_unaligned_le16(&ts->response_buf[0]) <= HID_SYSINFO_BTN_OFFSET)
 		return -EAGAIN;
@@ -739,6 +742,9 @@ static int cyttsp5_hid_output_bl_launch_app(struct cyttsp5 *ts)
 	put_unaligned_le16(crc, &cmd[8]);
 	cmd[10] = HID_OUTPUT_BL_EOP;
 
+	reinit_completion(&ts->cmd_done);
+	reinit_completion(&ts->reset_done);
+
 	rc = cyttsp5_write(ts, HID_OUTPUT_REG, cmd,
 			   HID_OUTPUT_BL_LAUNCH_APP_SIZE);
 	if (rc) {
@@ -746,19 +752,13 @@ static int cyttsp5_hid_output_bl_launch_app(struct cyttsp5 *ts)
 		return rc;
 	}
 
-	rc = wait_for_completion_interruptible_timeout(&ts->cmd_done,
-				msecs_to_jiffies(CY_HID_OUTPUT_TIMEOUT_MS));
-	if (rc <= 0) {
-		dev_err(ts->dev, "HID output cmd execution timed out\n");
-		rc = -ETIMEDOUT;
-		return rc;
-	}
-
-	rc = cyttsp5_validate_cmd_response(ts, HID_OUTPUT_BL_LAUNCH_APP);
-	if (rc) {
-		dev_err(ts->dev, "Validation of the response failed\n");
-		return rc;
-	}
+	/*
+	 * The bootloader doesn't answer: the application reports its start,
+	 * and until then the controller is off the bus.
+	 */
+	if (!wait_for_completion_timeout(&ts->reset_done,
+					 msecs_to_jiffies(CY_HID_OUTPUT_TIMEOUT_MS)))
+		dev_dbg(ts->dev, "the application did not report its start\n");
 
 	return 0;
 }
@@ -777,7 +777,7 @@ static int cyttsp5_get_hid_descriptor(struct cyttsp5 *ts,
 
 	rc = cyttsp5_write(ts, HID_DESC_REG, NULL, 0);
 	if (rc) {
-		dev_err(dev, "Failed to get HID descriptor, rc=%d\n", rc);
+		dev_dbg(dev, "Failed to get HID descriptor, rc=%d\n", rc);
 		return rc;
 	}
 
@@ -797,6 +797,10 @@ static int cyttsp5_get_hid_descriptor(struct cyttsp5 *ts,
 		dev_err(dev, "Unsupported HID version\n");
 		return -ENODEV;
 	}
+
+	/* The bootloader still answers: the application comes up later */
+	if (desc->packet_id == HID_BL_PACKET_ID)
+		return -EAGAIN;
 
 	return 0;
 }
@@ -827,14 +831,17 @@ static irqreturn_t cyttsp5_handle_irq(int irq, void *handle)
 		return IRQ_HANDLED;
 
 	size = get_unaligned_le16(&ts->input_buf[0]);
-	if (size == 0) {
-		/* reset */
-		report_id = 0;
-		size = 2;
-	} else {
-		report_id = ts->input_buf[2];
-		size = min(size, CY_MAX_INPUT);
+	if (size == 0 || size == 2) {
+		/*
+		 * No report: the controller says that it was reset, or that
+		 * its application started. Never the answer to a command.
+		 */
+		complete(&ts->reset_done);
+		return IRQ_HANDLED;
 	}
+
+	report_id = ts->input_buf[2];
+	size = min(size, CY_MAX_INPUT);
 
 	switch (report_id) {
 	case HID_TOUCH_REPORT_ID:
@@ -897,9 +904,11 @@ static int cyttsp5_fill_all_touch(struct cyttsp5 *ts)
 
 static int cyttsp5_startup(struct cyttsp5 *ts)
 {
-	int error;
+	int error, i;
 
+	/* Read the report of the reset, then let the interrupt come */
 	error = cyttsp5_deassert_int(ts);
+	enable_irq(ts->irq);
 	if (error) {
 		dev_err(ts->dev, "Error on deassert int r=%d\n", error);
 		return -ENODEV;
@@ -915,7 +924,12 @@ static int cyttsp5_startup(struct cyttsp5 *ts)
 		return error;
 	}
 
-	error = cyttsp5_get_hid_descriptor(ts, &ts->hid_desc);
+	for (i = 0; i < CY_HID_DESCRIPTOR_TRIES; i++) {
+		error = cyttsp5_get_hid_descriptor(ts, &ts->hid_desc);
+		if (!error)
+			break;
+		msleep(50);
+	}
 	if (error < 0) {
 		dev_err(ts->dev, "Error on getting HID descriptor r=%d\n", error);
 		return error;
@@ -961,6 +975,7 @@ static int cyttsp5_probe(struct device *dev, struct regmap *regmap, int irq,
 	dev_set_drvdata(dev, ts);
 
 	init_completion(&ts->cmd_done);
+	init_completion(&ts->reset_done);
 	mutex_init(&ts->pip_lock);
 
 	/* Power up the device */
@@ -1002,37 +1017,34 @@ static int cyttsp5_probe(struct device *dev, struct regmap *regmap, int irq,
 		return error;
 	}
 
-	fsleep(10); /* Ensure long-enough reset pulse (minimum 10us). */
-
-	gpiod_set_value_cansleep(ts->reset_gpio, 0);
-
-	/* Need a delay to have device up */
-	msleep(20);
-
 	ts->irq = irq;
 	error = devm_request_threaded_irq(dev, irq, NULL, cyttsp5_handle_irq,
-					  IRQF_ONESHOT, name, ts);
+					  IRQF_ONESHOT | IRQF_NO_AUTOEN, name, ts);
 	if (error) {
 		dev_err(dev, "unable to request IRQ\n");
 		return error;
 	}
 
 	/*
-	 * After a hard reset of the machine the controller can answer the
-	 * first commands with garbage (an invalid HID descriptor), and touch
-	 * stays dead until the driver is bound again. Reset it and try again.
+	 * After a reset the bootloader takes commands for about 100 ms, then
+	 * it starts the application by itself, and the controller is off the
+	 * bus meanwhile. Every try starts from a reset and asks within that
+	 * time, with the interrupt off until the report of the reset is read.
 	 */
 	for (attempt = 1; ; attempt++) {
+		fsleep(1000); /* Ensure long-enough reset pulse (minimum 10us). */
+		gpiod_set_value_cansleep(ts->reset_gpio, 0);
+
+		/* Need a delay to have device up */
+		msleep(20);
+
 		error = cyttsp5_startup(ts);
 		if (!error || attempt == CY_STARTUP_ATTEMPTS)
 			break;
 		dev_warn(ts->dev, "startup failed (%d), resetting the controller (attempt %d)\n",
 			 error, attempt + 1);
+		disable_irq(ts->irq);
 		gpiod_set_value_cansleep(ts->reset_gpio, 1);
-		fsleep(1000);
-		gpiod_set_value_cansleep(ts->reset_gpio, 0);
-		msleep(100);
-		reinit_completion(&ts->cmd_done);
 	}
 	if (error) {
 		dev_err(ts->dev, "Fail initial startup r=%d\n", error);
