@@ -461,6 +461,52 @@ put_node:
 	return ret;
 }
 
+#ifdef CONFIG_HIBERNATION
+static void *suspend_ocram_copy;
+static void __iomem *suspend_ocram_rw;
+
+/*
+ * A hibernation image holds no OCRAM. After a resume from one, the OCRAM has what
+ * the kernel that loaded the image put there: the same code, but the addresses of
+ * that kernel's own mappings, and the next suspend would write through them.
+ */
+static int imx6_suspend_ocram_notify(struct notifier_block *nb,
+				     unsigned long event, void *unused)
+{
+	if (event != PM_POST_HIBERNATION)
+		return NOTIFY_DONE;
+
+	memcpy_toio(suspend_ocram_rw, suspend_ocram_copy,
+		    MX6Q_SUSPEND_OCRAM_SIZE);
+	/* the code runs through the other mapping */
+	flush_icache_range((unsigned long)suspend_ocram_base,
+			   (unsigned long)suspend_ocram_base +
+			   MX6Q_SUSPEND_OCRAM_SIZE);
+
+	return NOTIFY_OK;
+}
+
+static struct notifier_block imx6_suspend_ocram_nb = {
+	.notifier_call = imx6_suspend_ocram_notify,
+};
+
+static void __init imx6_suspend_ocram_keep(unsigned long ocram_base)
+{
+	suspend_ocram_copy = kmalloc(MX6Q_SUSPEND_OCRAM_SIZE, GFP_KERNEL);
+	if (!suspend_ocram_copy) {
+		pr_warn("%s: no suspend after a hibernation\n", __func__);
+		return;
+	}
+
+	suspend_ocram_rw = (void __iomem *)ocram_base;
+	memcpy_fromio(suspend_ocram_copy, suspend_ocram_rw,
+		      MX6Q_SUSPEND_OCRAM_SIZE);
+	register_pm_notifier(&imx6_suspend_ocram_nb);
+}
+#else
+static inline void imx6_suspend_ocram_keep(unsigned long ocram_base) { }
+#endif
+
 static int __init imx6q_suspend_init(const struct imx6_pm_socdata *socdata)
 {
 	phys_addr_t ocram_pbase;
@@ -574,6 +620,8 @@ static int __init imx6q_suspend_init(const struct imx6_pm_socdata *socdata)
 		MX6Q_SUSPEND_OCRAM_SIZE - sizeof(*pm_info));
 
 	__arm_iomem_set_ro(suspend_ocram_base, MX6Q_SUSPEND_OCRAM_SIZE);
+
+	imx6_suspend_ocram_keep(ocram_base);
 
 	goto put_device;
 

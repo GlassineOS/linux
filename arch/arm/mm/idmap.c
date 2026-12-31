@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/module.h>
 #include <linux/kernel.h>
+#include <linux/memblock.h>
 #include <linux/slab.h>
 #include <linux/mm_types.h>
 #include <linux/pgtable.h>
 
+#include <asm/cacheflush.h>
 #include <asm/cputype.h>
 #include <asm/idmap.h>
 #include <asm/hwcap.h>
+#include <asm/mach/map.h>
 #include <asm/pgalloc.h>
 #include <asm/sections.h>
 #include <asm/system_info.h>
 #include <asm/uaccess.h>
+
+#include "mm.h"
 
 /*
  * Note: accesses outside of the kernel image and the identity map area
@@ -126,6 +131,28 @@ static int __init init_static_idmap(void)
 	return 0;
 }
 early_initcall(init_static_idmap);
+
+#if defined(CONFIG_HIBERNATION) && !defined(CONFIG_ARM_LPAE)
+/*
+ * Fill @pgd, a whole first-level table, with the identity mapping and with all
+ * of lowmem mapped by sections, so that using lowmem needs no other table.
+ */
+void idmap_copy_with_lowmem(pgd_t *pgd)
+{
+	pmdval_t prot = get_mem_type(MT_MEMORY_RWX)->prot_sect;
+	pmd_t *pmd = (pmd_t *)pgd;
+	unsigned long addr;
+
+	memcpy(pgd, idmap_pgd, PTRS_PER_PGD * sizeof(pgd_t));
+	for (addr = PAGE_OFFSET; addr < (unsigned long)high_memory;
+	     addr += SECTION_SIZE)
+		if (memblock_is_memory(__pa(addr)))
+			pmd[addr >> SECTION_SHIFT] = __pmd(__pa(addr) | prot);
+
+	/* for the page table walker */
+	__sync_cache_range_w(pgd, PTRS_PER_PGD * sizeof(pgd_t));
+}
+#endif
 
 /*
  * In order to soft-boot, we need to switch to a 1:1 mapping for the

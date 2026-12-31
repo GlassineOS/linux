@@ -22,6 +22,7 @@
 #include <asm/suspend.h>
 #include <asm/page.h>
 #include <asm/sections.h>
+#include <asm/tlbflush.h>
 #include <asm/uaccess.h>
 #include "reboot.h"
 
@@ -82,12 +83,38 @@ int notrace swsusp_arch_suspend(void)
 	return cpu_suspend(0, arch_save_image);
 }
 
+#ifndef CONFIG_ARM_LPAE
+/*
+ * The page tables to copy the image back with. Those of this kernel are no use
+ * for that: the image overwrites them, and what it has in their place are the
+ * same tables only if both kernels laid out their memory alike. They do not if,
+ * say, the boot loader used other memory this time and CMA, which is mapped
+ * with pages, went somewhere else. Then the copy goes on through whatever the
+ * image has there.
+ *
+ * So map all of lowmem with sections, which need no second level, in a table
+ * the image does not hold.
+ */
+static pgd_t resume_pgd[PTRS_PER_PGD] __nosavedata __aligned(PTRS_PER_PGD * sizeof(pgd_t));
+
+static pgd_t *resume_map_lowmem(void)
+{
+	idmap_copy_with_lowmem(resume_pgd);
+
+	return resume_pgd;
+}
+#else
+static pgd_t *resume_map_lowmem(void)
+{
+	return idmap_pgd;
+}
+#endif
+
 /*
  * Restore page contents for physical pages that were in use during loading
- * hibernation image.  Switch to idmap_pgd so the physical page tables
- * are overwritten with the same contents.
+ * hibernation image.
  */
-static void notrace arch_restore_image(void *unused)
+static void notrace arch_restore_image(void *pgd)
 {
 	struct pbe *pbe;
 
@@ -100,7 +127,9 @@ static void notrace arch_restore_image(void *unused)
 	 */
 	if (IS_ENABLED(CONFIG_CPU_TTBR0_PAN))
 		uaccess_save_and_enable();
-	cpu_switch_mm(idmap_pgd, &init_mm);
+	cpu_switch_mm((pgd_t *)pgd, &init_mm);
+	/* nothing may be left of the tables that are overwritten next */
+	local_flush_tlb_all();
 	for (pbe = restore_pblist; pbe; pbe = pbe->next)
 		copy_page(pbe->orig_address, pbe->address);
 
@@ -117,7 +146,7 @@ static u64 resume_stack[PAGE_SIZE/2/sizeof(u64)] __nosavedata;
  */
 int swsusp_arch_resume(void)
 {
-	call_with_stack(arch_restore_image, 0,
+	call_with_stack(arch_restore_image, resume_map_lowmem(),
 		resume_stack + ARRAY_SIZE(resume_stack));
 	return 0;
 }
