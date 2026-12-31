@@ -14,6 +14,7 @@
  * Copyright (C) 2006 Rafael J. Wysocki <rjw@sisk.pl>
  */
 
+#include <linux/memblock.h>
 #include <linux/mm.h>
 #include <linux/suspend.h>
 #include <asm/system_misc.h>
@@ -28,6 +29,13 @@ int pfn_is_nosave(unsigned long pfn)
 {
 	unsigned long nosave_begin_pfn = virt_to_pfn(&__nosave_begin);
 	unsigned long nosave_end_pfn = virt_to_pfn(&__nosave_end - 1);
+
+	/*
+	 * "no-map" memory (reserved-memory nodes, EFI runtime regions) has a
+	 * struct page but is not in the linear map: copying it would fault.
+	 */
+	if (!memblock_is_map_memory(__pfn_to_phys(pfn)))
+		return 1;
 
 	return (pfn >= nosave_begin_pfn) && (pfn <= nosave_end_pfn);
 }
