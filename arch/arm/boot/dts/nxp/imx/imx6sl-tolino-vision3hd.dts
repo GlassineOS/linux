@@ -335,6 +335,47 @@
 				};
 			};
 
+			/* "reserved" (4, 9, 10) and the front light's PWM (7) */
+			LDO4 {
+				regulator-name = "LDO4";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			LDO7 {
+				regulator-name = "LDO7";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			LDO9 {
+				regulator-name = "LDO9";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			LDO10 {
+				regulator-name = "LDO10";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
 			/* "ldo_1v8", the vendor enables it for the panel's I/O */
 			ldo8_reg: LDO8 {
 				regulator-name = "LDO8";
