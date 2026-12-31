@@ -6,7 +6,9 @@
 #include <linux/dma-mapping.h>
 #include <linux/firmware.h>
 #include <linux/fs.h>
+#include <linux/io.h>
 #include <linux/of_graph.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/vmalloc.h>
@@ -412,6 +414,35 @@ static int mxc_epdc_pm_restore(struct device *dev)
 	return mxc_epdc_pm_resume(dev);
 }
 
+/* every device works again, the panel's supplies too */
+static void mxc_epdc_pm_complete(struct device *dev)
+{
+	struct mxc_epdc *priv = dev_get_drvdata(dev);
+
+	if (!priv->redraw)
+		return;
+	priv->redraw = false;
+	mxc_epdc_redraw(priv);
+}
+
+/* optional: without it, the panel is cleared when the pipe is enabled */
+static int mxc_epdc_find_picture(struct mxc_epdc *priv)
+{
+	struct device *dev = priv->drm.dev;
+	struct resource res;
+	void *p;
+
+	if (of_reserved_mem_region_to_resource(dev->of_node, 0, &res))
+		return 0;
+	p = devm_memremap(dev, res.start, resource_size(&res), MEMREMAP_WC);
+	if (IS_ERR(p))
+		return dev_err_probe(dev, PTR_ERR(p),
+				     "cannot map the boot loader's picture\n");
+	priv->picture = p;
+	priv->picture_size = resource_size(&res);
+	return 0;
+}
+
 static const struct dev_pm_ops mxc_epdc_pm_ops = {
 	.suspend = pm_sleep_ptr(mxc_epdc_pm_suspend),
 	.resume = pm_sleep_ptr(mxc_epdc_pm_resume),
@@ -419,6 +450,7 @@ static const struct dev_pm_ops mxc_epdc_pm_ops = {
 	.thaw = pm_sleep_ptr(mxc_epdc_pm_resume),
 	.poweroff = pm_sleep_ptr(mxc_epdc_pm_suspend),
 	.restore = pm_sleep_ptr(mxc_epdc_pm_restore),
+	.complete = pm_sleep_ptr(mxc_epdc_pm_complete),
 };
 
 static int mxc_epdc_probe(struct platform_device *pdev)
@@ -435,6 +467,10 @@ static int mxc_epdc_probe(struct platform_device *pdev)
 
 	priv->pwrdown_delay = EPDC_POWERDOWN_DELAY_MS;
 	ret = mxc_epdc_init_hw(priv);
+	if (ret)
+		return ret;
+
+	ret = mxc_epdc_find_picture(priv);
 	if (ret)
 		return ret;
 

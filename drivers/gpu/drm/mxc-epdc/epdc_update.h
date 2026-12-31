@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0+ */
 /* Copyright (C) 2020 Andreas Kemnade */
+bool mxc_epdc_take_picture(struct mxc_epdc *priv, bool staging);
+void mxc_epdc_redraw(struct mxc_epdc *priv);
 int mxc_epdc_send_single_update(struct drm_rect *clip, int pitch, int cpp,
 				void *vaddr,
                                 struct mxc_epdc *priv);

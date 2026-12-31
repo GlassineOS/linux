@@ -10,6 +10,7 @@ config DRM_MXC_EPDC
 	select DMA_CMA if HAVE_DMA_CONTIGUOUS
 	select CMA if HAVE_DMA_CONTIGUOUS
 	select VIDEOMODE_HELPERS
+	select CRC32
 	help
 	  Choose this option if you have an i.MX system with an EPDC.
 

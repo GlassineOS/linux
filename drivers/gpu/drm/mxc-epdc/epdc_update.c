@@ -9,6 +9,7 @@
 
 #include <linux/unaligned.h>
 #include <linux/bits.h>
+#include <linux/crc32.h>
 #include <linux/delay.h>
 #include <linux/minmax.h>
 #include <linux/platform_device.h>
@@ -1249,6 +1250,59 @@ static bool epdc_can_push(struct mxc_epdc *priv)
 	       priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P5N;
 }
 
+/*
+ * A boot loader which drew on the panel says so in memory reserved for it: a
+ * header, then the panel's pixels, one grey byte each, in 16 steps. The
+ * controller's buffer is set to that picture, so nothing has to be cleared and
+ * the next update starts from what the panel shows. Good for one time only:
+ * from then on the panel shows something else.
+ *
+ * With "staging", the picture is noted there as the newest content too.
+ */
+bool mxc_epdc_take_picture(struct mxc_epdc *priv, bool staging)
+{
+	struct mxc_epdc_picture *head = priv->picture;
+	u16 *wb = (u16 *)priv->working_buffer_virt;
+	size_t pixels = (size_t)priv->epdc_mem_width * priv->epdc_mem_height;
+	const u8 *from;
+	bool good;
+	u32 crc;
+
+	if (!head || priv->picture_size < sizeof(*head) ||
+	    memcmp(head->magic, MXC_EPDC_PICTURE_MAGIC, sizeof(head->magic)))
+		return false;
+
+	good = epdc_can_push(priv) && priv->staging &&
+	       le32_to_cpu(head->version) == MXC_EPDC_PICTURE_VERSION &&
+	       le32_to_cpu(head->width) == priv->epdc_mem_width &&
+	       le32_to_cpu(head->height) == priv->epdc_mem_height &&
+	       pixels <= priv->picture_size - sizeof(*head);
+	from = (const u8 *)(head + 1);
+	if (good) {
+		crc = crc32_le(~0, (const u8 *)&head->version,
+			       offsetof(struct mxc_epdc_picture, crc) -
+			       offsetof(struct mxc_epdc_picture, version));
+		crc = ~crc32_le(crc, from, pixels);
+		good = crc == le32_to_cpu(head->crc);
+	}
+	if (good) {
+		for (size_t i = 0; i < pixels; i++) {
+			u8 value = from[i] & 0xf0;
+
+			/* a grey step is two states */
+			wb[i] = EPDC_WB_STATE(value >> 3);
+			if (staging)
+				priv->staging[i] = value;
+		}
+	} else {
+		dev_warn(priv->drm.dev,
+			 "the boot loader's picture is not usable\n");
+	}
+	memset(head->magic, 0, sizeof(head->magic));
+
+	return good;
+}
+
 /* nothing of the rectangle is left to be pushed */
 static void epdc_push_cleared(struct mxc_epdc *priv,
 			      const struct drm_rect *clip)
@@ -1475,6 +1529,16 @@ int mxc_epdc_send_single_update(struct drm_rect *clip, int pitch, int cpp,
 	return mxc_epdc_queue_update(priv, clip, pitch, cpp, vaddr,
 				     WAVEFORM_MODE_AUTO, UPDATE_MODE_PARTIAL,
 				     NULL, 0, 0);
+}
+
+/* the newest content once more, over whatever the controller believes is shown */
+void mxc_epdc_redraw(struct mxc_epdc *priv)
+{
+	struct drm_rect all = DRM_RECT_INIT(0, 0, priv->epdc_mem_width,
+					    priv->epdc_mem_height);
+
+	mxc_epdc_send_single_update(&all, priv->epdc_mem_width, 1,
+				    priv->staging, priv);
 }
 
 static void epdc_intr_work_func(struct work_struct *work)

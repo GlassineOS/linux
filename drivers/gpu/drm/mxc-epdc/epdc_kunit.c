@@ -930,6 +930,153 @@ static void t_registers_come_back(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, ev.cookie, 1);
 }
 
+/* what a boot loader would leave: black, with a grey and a white column */
+static struct mxc_epdc_picture *t_picture(struct kunit *test)
+{
+	struct t_ctx *t = test->priv;
+	struct mxc_epdc *priv = t->priv;
+	struct mxc_epdc_picture *head;
+	u8 *px;
+	u32 crc;
+
+	priv->picture_size = sizeof(*head) + TW * TH;
+	head = kunit_kzalloc(test, priv->picture_size, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, head);
+	px = (u8 *)(head + 1);
+	for (int y = 0; y < TH; y++) {
+		px[y * TW + 1] = 0x7f;	/* the lower bits do not count */
+		px[y * TW + 2] = 0xf0;
+	}
+	memcpy(head->magic, MXC_EPDC_PICTURE_MAGIC, sizeof(head->magic));
+	head->version = cpu_to_le32(MXC_EPDC_PICTURE_VERSION);
+	head->width = cpu_to_le32(TW);
+	head->height = cpu_to_le32(TH);
+	crc = crc32_le(~0, (u8 *)&head->version, 12);
+	head->crc = cpu_to_le32(~crc32_le(crc, px, TW * TH));
+	priv->picture = head;
+
+	priv->buf_pix_fmt = EPDC_FORMAT_BUF_PIXEL_FORMAT_P5N;
+	priv->working_buffer_virt = kunit_kzalloc(test, TW * TH * 2, GFP_KERNEL);
+	priv->push = kunit_kzalloc(test, TW * TH, GFP_KERNEL);
+	priv->push_line = kunit_kzalloc(test, TW, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, priv->working_buffer_virt);
+	KUNIT_ASSERT_NOT_NULL(test, priv->push);
+	KUNIT_ASSERT_NOT_NULL(test, priv->push_line);
+	return head;
+}
+
+static void t_boot_picture_is_taken_once(struct kunit *test)
+{
+	struct t_ctx *t = test->priv;
+	struct mxc_epdc *priv = t->priv;
+	u16 *wb;
+
+	t_picture(test);
+	wb = (u16 *)priv->working_buffer_virt;
+	memset(wb, 0xff, TW * TH * 2);
+	memset(priv->staging, 0x50, TW * TH);
+
+	KUNIT_EXPECT_TRUE(test, mxc_epdc_take_picture(priv, true));
+	for (int i = 0; i < TW * TH; i++) {
+		u8 want = i % TW == 1 ? 0x70 : i % TW == 2 ? 0xf0 : 0;
+
+		KUNIT_ASSERT_EQ(test, priv->staging[i], want);
+		KUNIT_ASSERT_EQ(test, wb[i], (want >> 3) << 5 | want >> 3);
+	}
+	/* the state INIT leaves for white, and the one pushes take for it */
+	KUNIT_EXPECT_EQ(test, wb[2], EPDC_WB_STATE(EPDC_WB_WHITE));
+
+	/* by now the panel shows something else */
+	memset(wb, 0, TW * TH * 2);
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_take_picture(priv, true));
+	KUNIT_EXPECT_EQ(test, wb[2], 0);
+	priv->working_buffer_virt = NULL;
+}
+
+static void t_bad_boot_picture_is_refused(struct kunit *test)
+{
+	struct t_ctx *t = test->priv;
+	struct mxc_epdc *priv = t->priv;
+	struct mxc_epdc_picture *head;
+
+	KUNIT_EXPECT_FALSE(test, mxc_epdc_take_picture(priv, true));
+
+	for (int bad = 0; bad < 7; bad++) {
+		head = t_picture(test);
+		switch (bad) {
+		case 0:
+			head->magic[7] ^= 1;
+			break;
+		case 1:
+			head->version = cpu_to_le32(2);
+			break;
+		case 2:
+			head->width = cpu_to_le32(TW - 1);
+			break;
+		case 3:
+			head->height = cpu_to_le32(~0);
+			break;
+		case 4:
+			((u8 *)(head + 1))[TW * TH - 1] ^= 0x10;
+			break;
+		case 5:
+			priv->picture_size--;
+			break;
+		case 6:
+			priv->buf_pix_fmt = EPDC_FORMAT_BUF_PIXEL_FORMAT_P4N;
+			break;
+		}
+		KUNIT_EXPECT_FALSE_MSG(test, mxc_epdc_take_picture(priv, true),
+				       "case %d", bad);
+		/* nothing touched, and not looked at again */
+		for (int i = 0; i < TW * TH; i++)
+			KUNIT_ASSERT_EQ(test, priv->staging[i], 0);
+		KUNIT_EXPECT_FALSE(test, mxc_epdc_take_picture(priv, true));
+	}
+	priv->working_buffer_virt = NULL;
+}
+
+/* the boot loader drew over the picture of a hibernated system */
+static void t_restore_over_a_boot_picture(struct kunit *test)
+{
+	struct t_ctx *t = test->priv;
+	struct mxc_epdc *priv = t->priv;
+	struct drm_display_mode m = {
+		.hdisplay = TW, .hsync_start = TW + 4, .hsync_end = TW + 6,
+		.htotal = TW + 10, .vdisplay = TH, .vsync_start = TH + 4,
+		.vsync_end = TH + 5, .vtotal = TH + 9,
+	};
+	int lut;
+
+	t_picture(test);
+	memset(priv->staging, 0x50, TW * TH);
+	mutex_lock(&priv->queue_mutex);
+	mxc_epdc_restore_hw(priv, &m);
+	mutex_unlock(&priv->queue_mutex);
+	KUNIT_EXPECT_TRUE(test, priv->redraw);
+	/* ours is still what is wanted, theirs what is shown */
+	KUNIT_EXPECT_EQ(test, priv->staging[2], 0x50);
+	KUNIT_EXPECT_EQ(test, ((u16 *)priv->working_buffer_virt)[2],
+			EPDC_WB_STATE(EPDC_WB_WHITE));
+
+	t_reg(t, EPDC_STATUS_NEXTLUT, EPDC_STATUS_NEXTLUT_NEXT_LUT_VALID);
+	mxc_epdc_redraw(priv);
+	t_settle(t);
+	KUNIT_ASSERT_NOT_NULL(test, priv->cur_update);
+	KUNIT_EXPECT_EQ(test, priv->fake_regs[EPDC_UPD_SIZE / 4], TH << 16 | TW);
+	KUNIT_EXPECT_EQ(test, *(u8 *)priv->epdc_mem_virt, 0x50);
+	lut = t_lut(t);
+	t_wb_done(t, NULL, 0, false);
+	t_lut_done(t, lut);
+
+	/* the usual one: the loader left the screen alone */
+	mutex_lock(&priv->queue_mutex);
+	mxc_epdc_restore_hw(priv, &m);
+	mutex_unlock(&priv->queue_mutex);
+	KUNIT_EXPECT_FALSE(test, priv->redraw);
+	priv->working_buffer_virt = NULL;
+}
+
 static void t_power_good_lingers(struct kunit *test)
 {
 	struct t_ctx *t = test->priv;
@@ -1312,6 +1459,9 @@ static struct kunit_case t_cases[] = {
 	KUNIT_CASE_SLOW(t_3v3_stays_for_the_discharge),
 	KUNIT_CASE_SLOW(t_suspend_waits_for_the_discharge),
 	KUNIT_CASE(t_registers_come_back),
+	KUNIT_CASE(t_boot_picture_is_taken_once),
+	KUNIT_CASE(t_bad_boot_picture_is_refused),
+	KUNIT_CASE(t_restore_over_a_boot_picture),
 	KUNIT_CASE(t_power_good_lingers),
 	KUNIT_CASE(t_submit_fields),
 	KUNIT_CASE(t_grey_is_the_same),
