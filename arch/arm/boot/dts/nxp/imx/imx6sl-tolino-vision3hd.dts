@@ -16,6 +16,7 @@
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/regulator/ricoh,rc5t619-regulator.h>
 #include "imx6sl.dtsi"
 
 / {
@@ -291,6 +292,7 @@
 					regulator-on-in-suspend;
 					regulator-suspend-min-microvolt = <975000>;
 					regulator-suspend-max-microvolt = <975000>;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
 				};
 			};
 
@@ -306,6 +308,7 @@
 					regulator-on-in-suspend;
 					regulator-suspend-min-microvolt = <975000>;
 					regulator-suspend-max-microvolt = <975000>;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
 				};
 			};
 
@@ -373,6 +376,77 @@
 
 				regulator-state-mem {
 					regulator-off-in-suspend;
+				};
+			};
+
+			/*
+			 * These supply the SoC, the memory and the rest of the board:
+			 * never off in standby, but in their low-power mode, as the
+			 * vendor has it.
+			 */
+			DCDC2 {
+				regulator-name = "DCDC2";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
+			};
+
+			DCDC4 {
+				regulator-name = "DCDC4";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
+			};
+
+			DCDC5 {
+				regulator-name = "DCDC5";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
+			};
+
+			LDO2 {
+				regulator-name = "LDO2";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
+			};
+
+			LDO3 {
+				regulator-name = "LDO3";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
+			};
+
+			LDO6 {
+				regulator-name = "LDO6";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
 				};
 			};
 
