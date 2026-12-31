@@ -16,6 +16,7 @@
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/regulator/ricoh,rc5t619-regulator.h>
 #include "imx6sl.dtsi"
 
 / {
@@ -285,6 +286,14 @@
 				regulator-max-microvolt = <1425000>;
 				regulator-always-on;
 				regulator-boot-on;
+
+				/* the bootloader leaves 1.4 V here */
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-min-microvolt = <975000>;
+					regulator-suspend-max-microvolt = <975000>;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
 			};
 
 			dcdc3_reg: DCDC3 {
@@ -293,6 +302,152 @@
 				regulator-max-microvolt = <1425000>;
 				regulator-always-on;
 				regulator-boot-on;
+
+				/* the bootloader leaves 1.4 V here */
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-min-microvolt = <975000>;
+					regulator-suspend-max-microvolt = <975000>;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
+			};
+
+			/* "TP_3V3", for touch: what is on it drew 45 mA in standby */
+			LDO1 {
+				regulator-name = "LDO1";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			/*
+			 * "SPD_3V3", for storage. Whether the eMMC is on it is not
+			 * known. It is asleep by then and set up anew after waking,
+			 * and its pins are pulled down.
+			 */
+			LDO5 {
+				regulator-name = "LDO5";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			/* "reserved" (4, 9, 10) and the front light's PWM (7) */
+			LDO4 {
+				regulator-name = "LDO4";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			LDO7 {
+				regulator-name = "LDO7";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			LDO9 {
+				regulator-name = "LDO9";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			LDO10 {
+				regulator-name = "LDO10";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			/*
+			 * These supply the SoC, the memory and the rest of the board:
+			 * never off in standby, but in their low-power mode, as the
+			 * vendor has it.
+			 */
+			DCDC2 {
+				regulator-name = "DCDC2";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
+			};
+
+			DCDC4 {
+				regulator-name = "DCDC4";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
+			};
+
+			DCDC5 {
+				regulator-name = "DCDC5";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
+			};
+
+			LDO2 {
+				regulator-name = "LDO2";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
+			};
+
+			LDO3 {
+				regulator-name = "LDO3";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
+			};
+
+			LDO6 {
+				regulator-name = "LDO6";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-mode = <RC5T619_REGULATOR_MODE_LOW_POWER>;
+				};
 			};
 
 			/* "ldo_1v8", the vendor enables it for the panel's I/O */
@@ -760,6 +915,7 @@
 			MX6SL_PAD_FEC_RXD0__SD4_DATA5		0x170b9
 			MX6SL_PAD_FEC_TX_EN__SD4_DATA6		0x170b9
 			MX6SL_PAD_FEC_TXD1__SD4_DATA7		0x170b9
+			MX6SL_PAD_FEC_REF_CLK__SD4_RESET	0x17068
 		>;
 	};
 
@@ -775,21 +931,24 @@
 			MX6SL_PAD_FEC_RXD0__SD4_DATA5		0x170f9
 			MX6SL_PAD_FEC_TX_EN__SD4_DATA6		0x170f9
 			MX6SL_PAD_FEC_TXD1__SD4_DATA7		0x170f9
+			MX6SL_PAD_FEC_REF_CLK__SD4_RESET	0x17068
 		>;
 	};
 
 	pinctrl_usdhc4_sleep: usdhc4-sleepgrp {
+		/* pulled down: LDO5 is off, and open inputs draw current */
 		fsl,pins = <
-			MX6SL_PAD_FEC_TX_CLK__GPIO4_IO21	0x100c1
-			MX6SL_PAD_FEC_MDIO__GPIO4_IO20		0x100c1
-			MX6SL_PAD_FEC_RX_ER__GPIO4_IO19		0x100c1
-			MX6SL_PAD_FEC_CRS_DV__GPIO4_IO25	0x100c1
-			MX6SL_PAD_FEC_RXD1__GPIO4_IO18		0x100c1
-			MX6SL_PAD_FEC_TXD0__GPIO4_IO24		0x100c1
-			MX6SL_PAD_FEC_MDC__GPIO4_IO23		0x100c1
-			MX6SL_PAD_FEC_RXD0__GPIO4_IO17		0x100c1
-			MX6SL_PAD_FEC_TX_EN__GPIO4_IO22		0x100c1
-			MX6SL_PAD_FEC_TXD1__GPIO4_IO16		0x100c1
+			MX6SL_PAD_FEC_TX_CLK__GPIO4_IO21	0x130c1
+			MX6SL_PAD_FEC_MDIO__GPIO4_IO20		0x130c1
+			MX6SL_PAD_FEC_RX_ER__GPIO4_IO19		0x130c1
+			MX6SL_PAD_FEC_CRS_DV__GPIO4_IO25	0x130c1
+			MX6SL_PAD_FEC_RXD1__GPIO4_IO18		0x130c1
+			MX6SL_PAD_FEC_TXD0__GPIO4_IO24		0x130c1
+			MX6SL_PAD_FEC_MDC__GPIO4_IO23		0x130c1
+			MX6SL_PAD_FEC_RXD0__GPIO4_IO17		0x130c1
+			MX6SL_PAD_FEC_TX_EN__GPIO4_IO22		0x130c1
+			MX6SL_PAD_FEC_TXD1__GPIO4_IO16		0x130c1
+			MX6SL_PAD_FEC_REF_CLK__GPIO4_IO26	0x130c1
 		>;
 	};
 
