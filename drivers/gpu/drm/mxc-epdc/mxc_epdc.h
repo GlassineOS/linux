@@ -91,6 +91,23 @@ struct epdc_req {
 	struct drm_rect rect;
 };
 
+/*
+ * What a boot loader leaves in the memory reserved for its picture. The pixels
+ * follow, width * height bytes in the panel's own order: grey, 0x00 black to
+ * 0xf0 white, the lower four bits not used. All numbers are little endian.
+ */
+struct mxc_epdc_picture {
+	u8 magic[8];
+	__le32 version;
+	__le32 width;
+	__le32 height;
+	__le32 crc;		/* CRC-32 of version, width, height and the pixels */
+	u8 reserved[40];
+};
+
+#define MXC_EPDC_PICTURE_MAGIC		"EPDCPICT"
+#define MXC_EPDC_PICTURE_VERSION	1
+
 struct clk;
 struct regulator;
 
@@ -159,6 +176,10 @@ struct mxc_epdc {
 	bool hw_initializing;
 	bool suspended;
 	bool failed;		/* until the pipe is enabled again */
+	/* what the boot loader drew, see mxc_epdc_take_picture(); or NULL */
+	void *picture;
+	size_t picture_size;
+	bool redraw;		/* it drew over ours while the system hibernated */
 
 	u8 *staging;		/* newest content; epdc_mem lags behind */
 	/*

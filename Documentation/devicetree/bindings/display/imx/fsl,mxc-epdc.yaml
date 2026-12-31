@@ -94,6 +94,13 @@ properties:
   V3P3-supply:
     description: V3P3 supply
 
+  memory-region:
+    maxItems: 1
+    description:
+      Reserved memory (no-map) in which a boot loader leaves the picture it drew
+      on the panel, with a header that says so. The picture then stays until the
+      first one of the system, without clearing the panel.
+
   epd-thermal-zone:
     description: 
       Zone to get temperature of the EPD from, practically ambient temperature.

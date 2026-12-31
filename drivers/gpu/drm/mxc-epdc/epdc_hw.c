@@ -506,14 +506,17 @@ void epdc_init_settings(struct mxc_epdc *priv, struct drm_display_mode *m)
  * After hibernation: the controller has lost its registers, and the panel has
  * kept its picture. The working buffer, which came back with the memory, says
  * what that is, so there is nothing to clear and the next update starts from
- * there.
+ * there. Unless the boot loader drew over it: then its picture is what the
+ * panel shows, and ours is to be drawn again.
  */
 void mxc_epdc_restore_hw(struct mxc_epdc *priv, struct drm_display_mode *m)
 {
 	lockdep_assert_held(&priv->queue_mutex);
 
-	if (priv->hw_ready)
-		epdc_init_settings(priv, m);
+	if (!priv->hw_ready)
+		return;
+	epdc_init_settings(priv, m);
+	priv->redraw = mxc_epdc_take_picture(priv, false);
 }
 
 int mxc_epdc_init_sequence(struct mxc_epdc *priv, struct drm_display_mode *m)
@@ -554,6 +557,14 @@ int mxc_epdc_init_sequence(struct mxc_epdc *priv, struct drm_display_mode *m)
 	clk_prepare_enable(priv->epdc_clk_pix);
 
 	epdc_init_settings(priv, m);
+
+	if (mxc_epdc_take_picture(priv, true)) {
+		dev_info(priv->drm.dev, "the boot loader's picture stays\n");
+		clk_disable_unprepare(priv->epdc_clk_axi);
+		clk_disable_unprepare(priv->epdc_clk_pix);
+		priv->hw_initializing = false;
+		return 0;
+	}
 
 	priv->in_init = true;
 	ret = mxc_epdc_powerup(priv);

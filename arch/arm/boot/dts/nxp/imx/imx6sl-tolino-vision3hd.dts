@@ -123,6 +123,12 @@
 		#size-cells = <1>;
 		ranges;
 
+		/* what our boot loader drew last, for the display driver */
+		epdc_picture: picture@98000000 {
+			reg = <0x98000000 0x180000>;
+			no-map;
+		};
+
 		/* the kernel's log over a restart; the bootloader leaves it alone */
 		ramoops@98200000 {
 			compatible = "ramoops";
@@ -484,6 +490,7 @@
 	VCOM-supply = <&vcom_reg>;
 	DISPLAY-supply = <&vposneg_reg>;
 	epd-thermal-zone = "epd-thermal";
+	memory-region = <&epdc_picture>;
 	width-mm = <122>;
 	height-mm = <91>;
 
