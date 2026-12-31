@@ -448,6 +448,75 @@ static void t_push_needs_rest(struct kunit *test)
 	t->priv->working_buffer_virt = NULL;
 }
 
+/* a push by blocks does what the rule for one pixel says, at any edge */
+static void t_push_by_blocks(struct kunit *test)
+{
+	static const u8 colours[] = { 0, 0xf0, 0x80, 0x10 };
+	struct t_ctx *t = test->priv;
+	struct mxc_epdc *priv = t->priv;
+	s8 *rec = kunit_kzalloc(test, TW * TH, GFP_KERNEL);
+	u16 *want = kunit_kzalloc(test, TW * TH * 2, GFP_KERNEL);
+	u16 *wb = kunit_kzalloc(test, TW * TH * 2, GFP_KERNEL);
+	u8 *grey = kunit_kzalloc(test, TW * TH, GFP_KERNEL);
+	int n, i, x, y;
+
+	priv->buf_pix_fmt = EPDC_FORMAT_BUF_PIXEL_FORMAT_P5N;
+	priv->push = kunit_kzalloc(test, TW * TH, GFP_KERNEL);
+	priv->push_line = kunit_kzalloc(test, TW, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, rec);
+	KUNIT_ASSERT_NOT_NULL(test, want);
+	KUNIT_ASSERT_NOT_NULL(test, wb);
+	KUNIT_ASSERT_NOT_NULL(test, grey);
+	KUNIT_ASSERT_NOT_NULL(test, priv->push);
+	KUNIT_ASSERT_NOT_NULL(test, priv->push_line);
+	priv->working_buffer_virt = (void *)wb;
+
+	for (n = 0; n < 64; n++) {
+		struct drm_rect r = { n % 19, n % 3, TW - n % 11, TH - n % 2 };
+		bool balance = n & 1;
+
+		for (i = 0; i < TW * TH; i++) {
+			/* runs in which nothing moved, and every count */
+			priv->push[i] = (i / 16 + n) % 3 ? i * 5 + n : 0;
+			grey[i] = colours[(i * 7 / 3 + n) % 4];
+			wb[i] = i * 2654435761u >> 16;
+		}
+		memcpy(priv->staging, grey, TW * TH);
+		memcpy(rec, priv->push, TW * TH);
+		memcpy(want, wb, TW * TH * 2);
+		for (y = r.y1; y < r.y2; y++) {
+			for (x = r.x1; x < r.x2; x++) {
+				u8 v;
+				int from;
+
+				i = y * TW + x;
+				v = grey[i];
+				from = v ? 0 : 30;
+				switch (mxc_epdc_push_pixel(&rec[i], v, balance,
+							    8)) {
+				case MXC_EPDC_PUSH_NONE:
+					continue;
+				case MXC_EPDC_PUSH_EVEN:
+					from = v ? 28 : 2;
+					break;
+				case MXC_EPDC_PUSH_ACROSS:
+					break;
+				}
+				want[i] = (want[i] & 0xfc00) | from << 5 | from;
+			}
+		}
+		KUNIT_ASSERT_EQ(test, mxc_epdc_queue_update(priv, &r, TW, 1,
+				grey, GC16, PART, NULL, 0,
+				balance ? DRM_MXC_EPDC_SUBMIT_BALANCE :
+					  DRM_MXC_EPDC_SUBMIT_PUSH), 0);
+		KUNIT_EXPECT_MEMEQ(test, wb, want, TW * TH * 2);
+		KUNIT_EXPECT_MEMEQ(test, priv->push, rec, TW * TH);
+		t_settle(t);
+		t_finish(t);
+	}
+	priv->working_buffer_virt = NULL;
+}
+
 static void t_one_event_when_the_lut_is_done(struct kunit *test)
 {
 	struct t_ctx *t = test->priv;
@@ -1374,6 +1443,7 @@ static void t_random_updates(struct kunit *test)
 static struct kunit_case t_cases[] = {
 	KUNIT_CASE(t_push_counts),
 	KUNIT_CASE(t_push_needs_rest),
+	KUNIT_CASE(t_push_by_blocks),
 	KUNIT_CASE(t_one_event_when_the_lut_is_done),
 	KUNIT_CASE(t_hw_buffer_waits_for_the_working_buffer),
 	KUNIT_CASE(t_waiting_updates_merge),

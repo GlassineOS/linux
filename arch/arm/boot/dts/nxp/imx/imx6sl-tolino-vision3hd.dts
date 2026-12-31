@@ -127,6 +127,16 @@
 			reg = <0x98000000 0x180000>;
 			no-map;
 		};
+
+		/* the kernel's log over a restart; the bootloader leaves it alone */
+		ramoops@98200000 {
+			compatible = "ramoops";
+			reg = <0x98200000 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			max-reason = <5>;	/* also a restart */
+			no-map;
+		};
 	};
 
 	reg_wifi: regulator-wifi {

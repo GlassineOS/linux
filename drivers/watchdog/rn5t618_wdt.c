@@ -99,9 +99,21 @@ static int rn5t618_wdt_start(struct watchdog_device *wdt_dev)
 static int rn5t618_wdt_stop(struct watchdog_device *wdt_dev)
 {
 	struct rn5t618_wdt *wdt = watchdog_get_drvdata(wdt_dev);
+	int ret;
 
-	return regmap_update_bits(wdt->rn5t618->regmap, RN5T618_WATCHDOG,
-				  RN5T618_WATCHDOG_WDOGEN, 0);
+	ret = regmap_update_bits(wdt->rn5t618->regmap, RN5T618_WATCHDOG,
+				 RN5T618_WATCHDOG_WDOGEN, 0);
+	if (ret)
+		return ret;
+
+	/* its timer goes on and would still raise the interrupt */
+	ret = regmap_update_bits(wdt->rn5t618->regmap, RN5T618_PWRIREN,
+				 RN5T618_PWRIRQ_IR_WDOG, 0);
+	if (ret)
+		return ret;
+
+	return regmap_update_bits(wdt->rn5t618->regmap, RN5T618_PWRIRQ,
+				  RN5T618_PWRIRQ_IR_WDOG, 0);
 }
 
 static int rn5t618_wdt_ping(struct watchdog_device *wdt_dev)

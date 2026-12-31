@@ -110,6 +110,16 @@ struct mxc_epdc_picture {
 
 struct clk;
 struct regulator;
+
+#define MXC_EPDC_PUSH_COLOURS	3	/* black, white, grey */
+#define MXC_EPDC_PUSH_KEEP	0xffff
+
+/* by colour and count: what the buffer is told, and the new count */
+struct mxc_epdc_push_table {
+	u16 state[MXC_EPDC_PUSH_COLOURS][256];
+	s8 rec[MXC_EPDC_PUSH_COLOURS][256];
+};
+
 struct mxc_epdc {
 	struct drm_device drm;
 	struct drm_simple_display_pipe pipe;
@@ -180,6 +190,7 @@ struct mxc_epdc {
 	s8 *push;
 	u8 *push_line;
 	size_t push_pixels;
+	struct mxc_epdc_push_table push_table;	/* for one push */
 	u64 next_seq;
 	u64 luts_busy;
 	/*
