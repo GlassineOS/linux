@@ -2477,7 +2477,6 @@ static void brcmf_sdio_bus_stop(struct device *dev)
 
 	if (bus->watchdog_tsk) {
 		get_task_struct(bus->watchdog_tsk);
-		send_sig(SIGTERM, bus->watchdog_tsk, 1);
 		kthread_stop_put(bus->watchdog_tsk);
 		bus->watchdog_tsk = NULL;
 	}
@@ -4100,8 +4099,11 @@ brcmf_sdio_watchdog_thread(void *data)
 	struct brcmf_sdio *bus = (struct brcmf_sdio *)data;
 	int wait;
 
-	allow_signal(SIGTERM);
-	/* Run until signal received */
+	/*
+	 * Runs until kthread_stop(), which also interrupts the wait. It takes
+	 * no signals: one sent to every process would end it early, and the
+	 * bus would be left with a stale pointer.
+	 */
 	brcmf_sdiod_freezer_count(bus->sdiodev);
 	while (1) {
 		if (kthread_should_stop())
@@ -4575,7 +4577,6 @@ void brcmf_sdio_remove(struct brcmf_sdio *bus)
 		/* Stop watchdog task */
 		if (bus->watchdog_tsk) {
 			get_task_struct(bus->watchdog_tsk);
-			send_sig(SIGTERM, bus->watchdog_tsk, 1);
 			kthread_stop_put(bus->watchdog_tsk);
 			bus->watchdog_tsk = NULL;
 		}
