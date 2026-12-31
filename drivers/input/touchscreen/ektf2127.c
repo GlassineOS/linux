@@ -42,6 +42,9 @@
 #define EKTF2127_TOUCH_REPORT_SIZE	21
 #define EKTF2127_MAX_TOUCHES		5
 
+/* Power cycles before giving up on a silent controller: 50 to 800 ms off */
+#define EKTF2127_PROBE_RETRIES		5
+
 struct ektf2127_ts {
 	struct i2c_client *client;
 	struct input_dev *input;
@@ -261,6 +264,7 @@ static int ektf2127_probe(struct i2c_client *client)
 	struct input_dev *input;
 	u8 buf[4];
 	int max_x, max_y;
+	int tries;
 	int error;
 
 	if (!client->irq) {
@@ -288,14 +292,29 @@ static int ektf2127_probe(struct i2c_client *client)
 
 	ts->client = client;
 
-	/* Read hello (ignore result, depends on initial power state) */
-	msleep(20);
-	i2c_master_recv(ts->client, buf, sizeof(buf));
+	/*
+	 * The controller normally answers within 10 ms of its power line going
+	 * high, but it has been seen not to answer at all at a boot. Without a
+	 * retry there is no touch until the next one: switch it off and on.
+	 */
+	for (tries = 0; ; tries++) {
+		/* Read hello (ignore result, depends on initial power state) */
+		msleep(20);
+		i2c_master_recv(ts->client, buf, sizeof(buf));
 
-	/* Read resolution from chip */
-	max_x = ektf2127_query_dimension(client, true);
-	if (max_x < 0)
-		return max_x;
+		/* Read resolution from chip */
+		max_x = ektf2127_query_dimension(client, true);
+		if (max_x >= 0)
+			break;
+		if (tries == EKTF2127_PROBE_RETRIES)
+			return max_x;
+
+		gpiod_set_value_cansleep(ts->power_gpios, 0);
+		msleep(50 << tries);
+		gpiod_set_value_cansleep(ts->power_gpios, 1);
+	}
+	if (tries)
+		dev_info(dev, "Answered after %d power cycles\n", tries);
 
 	max_y = ektf2127_query_dimension(client, false);
 	if (max_y < 0)
