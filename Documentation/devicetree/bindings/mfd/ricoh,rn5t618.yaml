@@ -75,6 +75,12 @@ properties:
 
   regulators:
     type: object
+    description: |
+      On the RC5T619, a regulator-state-mem node says what an output does while
+      the SoC asks for standby. Without one it does what the chip or the
+      bootloader set. DCDC1 to DCDC5 take a voltage, DCDC1 to DCDC5 and LDO1 to
+      LDO6 a regulator-mode, see
+      include/dt-bindings/regulator/ricoh,rc5t619-regulator.h
 
 additionalProperties: false
 

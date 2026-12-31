@@ -1279,6 +1279,15 @@ config REGULATOR_RN5T618
 	  Say y here to support the regulators found on Ricoh RN5T567,
 	  RN5T618 or RC5T619 PMIC.
 
+config REGULATOR_RN5T618_KUNIT_TEST
+	bool "KUnit tests for the Ricoh RC5T619 regulators in standby" if !KUNIT_ALL_TESTS
+	depends on REGULATOR_RN5T618 && KUNIT
+	depends on !(REGULATOR_RN5T618=y && KUNIT=m)
+	default KUNIT_ALL_TESTS
+	help
+	  Checks which registers are written for standby and after it.
+	  It uses no hardware. If unsure, say N.
+
 config REGULATOR_ROHM
 	tristate
 
