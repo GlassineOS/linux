@@ -309,6 +309,17 @@
 				};
 			};
 
+			/* "TP_3V3", for touch: what is on it drew 45 mA in standby */
+			LDO1 {
+				regulator-name = "LDO1";
+				regulator-always-on;
+				regulator-boot-on;
+
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
 			/* "ldo_1v8", the vendor enables it for the panel's I/O */
 			ldo8_reg: LDO8 {
 				regulator-name = "LDO8";
